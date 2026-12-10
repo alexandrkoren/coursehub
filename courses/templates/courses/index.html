@@ -25,11 +25,24 @@
               {% endif %}
             </p>
             <p class="text-muted small mb-2">Лекций: {{ course.lectures_count }}</p>
+            <p class="text-muted small mb-2">Студентов: {{ course.students_count }}</p>
             <p class="text-muted small mb-3">
               Создан: {{ course.created_at|date:'d.m.Y' }}
             </p>
             <a class="btn btn-outline-primary btn-sm mt-auto"
                href="{{ course.get_absolute_url }}">Открыть курс</a>
+            {% if can_enroll %}
+              <form class="mt-2"
+                    method="post"
+                    action="{% if course.is_enrolled %}{% url 'courses:unenroll' course.pk %}{% else %}{% url 'courses:enroll' course.pk %}{% endif %}">
+                {% csrf_token %}
+                {% if course.is_enrolled %}
+                  <button type="submit" class="btn btn-outline-secondary btn-sm w-100">Отписаться</button>
+                {% else %}
+                  <button type="submit" class="btn btn-outline-success btn-sm w-100">Записаться</button>
+                {% endif %}
+              </form>
+            {% endif %}
           </div>
         </div>
       </div>

@@ -5,7 +5,7 @@ from django.core.files.storage import default_storage
 
 from accounts.models import User
 
-from .models import Course, Lecture
+from .models import Course, CourseEnrollment, Lecture
 
 
 def can_manage_course(user, course: Course | None = None) -> bool:
@@ -32,6 +32,18 @@ def can_manage_lectures(user, course: Course) -> bool:
 def can_view_course(user, course: Course | None = None) -> bool:
     """Курс и его лекции доступны любому аутентифицированному пользователю."""
     return user.is_authenticated
+
+
+def can_enroll(user) -> bool:
+    """Записываться на курсы может только пользователь с ролью студента."""
+    return user.is_authenticated and user.role == User.Role.STUDENT
+
+
+def is_enrolled(user, course: Course) -> bool:
+    """Проверяет, записан ли пользователь на курс."""
+    if not can_enroll(user):
+        return False
+    return CourseEnrollment.objects.filter(course=course, student=user).exists()
 
 
 def create_lecture(
@@ -109,6 +121,28 @@ def delete_lecture(user, lecture: Lecture) -> None:
     document_name = lecture.document.name
     lecture.delete()
     _delete_document_file(document_name)
+
+
+def enroll_student(user, course: Course) -> CourseEnrollment:
+    """Записывает студента на курс; повторный вызов дубль не создаёт."""
+    _ensure_can_enroll(user)
+    enrollment, _ = CourseEnrollment.objects.get_or_create(
+        course=course,
+        student=user,
+    )
+    return enrollment
+
+
+def unenroll_student(user, course: Course) -> None:
+    """Отписывает студента от курса; отсутствие записи ошибкой не считается."""
+    _ensure_can_enroll(user)
+    CourseEnrollment.objects.filter(course=course, student=user).delete()
+
+
+def _ensure_can_enroll(user) -> None:
+    """Прерывает операцию, если пользователь не вправе записываться на курсы."""
+    if not can_enroll(user):
+        raise PermissionDenied('Записываться на курсы может только студент.')
 
 
 def _delete_document_file(storage_name: str) -> None:

@@ -77,6 +77,13 @@ class Course(models.Model):
         limit_choices_to={'role': User.Role.TEACHER},
         verbose_name='преподаватель',
     )
+    students = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        through='CourseEnrollment',
+        related_name='enrolled_courses',
+        blank=True,
+        verbose_name='студенты',
+    )
     created_at = models.DateTimeField(
         auto_now_add=True,
         db_index=True,
@@ -108,6 +115,48 @@ class Course(models.Model):
     def get_absolute_url(self) -> str:
         """Возвращает страницу курса."""
         return reverse('courses:detail', args=[self.pk])
+
+
+class CourseEnrollment(models.Model):
+    """Запись студента на курс.
+
+    Связь курсов и студентов — many-to-many через эту модель: она запрещает
+    дубли и оставляет место для атрибутов записи (даты, статуса).
+    """
+
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name='enrollments',
+        verbose_name='курс',
+    )
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='enrollments',
+        limit_choices_to={'role': User.Role.STUDENT},
+        verbose_name='студент',
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+        db_index=True,
+        verbose_name='записан',
+    )
+
+    class Meta:
+        ordering = ('-created_at',)
+        verbose_name = 'запись на курс'
+        verbose_name_plural = 'записи на курсы'
+        constraints = (
+            models.UniqueConstraint(
+                fields=('course', 'student'),
+                name='unique_course_enrollment',
+                violation_error_message='Студент уже записан на курс.',
+            ),
+        )
+
+    def __str__(self) -> str:
+        return f'{self.student.username} — {self.course.title}'
 
 
 class Lecture(models.Model):

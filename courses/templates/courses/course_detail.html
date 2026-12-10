@@ -22,6 +22,7 @@
             Преподаватель не назначен
           {% endif %}
         </p>
+        <p class="text-muted mb-2">Студентов: {{ students_count }}</p>
       </div>
       {% if can_manage_course %}
         <div class="d-flex gap-2">
@@ -36,6 +37,18 @@
       <p class="mb-0">{{ course.description|linebreaksbr }}</p>
     {% else %}
       <p class="text-muted mb-0">Описание не заполнено.</p>
+    {% endif %}
+    {% if can_enroll %}
+      <form class="mt-3"
+            method="post"
+            action="{% if is_enrolled %}{% url 'courses:unenroll' course.pk %}{% else %}{% url 'courses:enroll' course.pk %}{% endif %}">
+        {% csrf_token %}
+        {% if is_enrolled %}
+          <button type="submit" class="btn btn-outline-secondary btn-sm">Отписаться</button>
+        {% else %}
+          <button type="submit" class="btn btn-outline-success btn-sm">Записаться</button>
+        {% endif %}
+      </form>
     {% endif %}
   </div>
 </div>

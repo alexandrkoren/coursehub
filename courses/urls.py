@@ -6,7 +6,9 @@ from .views import (
     CourseCreateView,
     CourseDeleteView,
     CourseDetailView,
+    CourseEnrollView,
     CourseIndexView,
+    CourseUnenrollView,
     CourseUpdateView,
     LectureContentGenerateView,
     LectureCreateView,
@@ -23,6 +25,8 @@ urlpatterns = [
     path('<int:pk>/', CourseDetailView.as_view(), name='detail'),
     path('<int:pk>/update/', CourseUpdateView.as_view(), name='update'),
     path('<int:pk>/delete/', CourseDeleteView.as_view(), name='delete'),
+    path('<int:pk>/enroll/', CourseEnrollView.as_view(), name='enroll'),
+    path('<int:pk>/unenroll/', CourseUnenrollView.as_view(), name='unenroll'),
     path(
         '<int:course_pk>/lectures/create/',
         LectureCreateView.as_view(),

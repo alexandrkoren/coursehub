@@ -10,7 +10,7 @@ from pathlib import Path
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
@@ -25,13 +25,22 @@ from django.views.generic import (
 
 from . import ai
 from .forms import CourseForm, LectureForm
-from .models import Course, Lecture, validate_lecture_document
+from .models import (
+    Course,
+    CourseEnrollment,
+    Lecture,
+    validate_lecture_document,
+)
 from .services import (
+    can_enroll,
     can_manage_course,
     can_manage_lectures,
     can_view_course,
     create_lecture,
     delete_lecture,
+    enroll_student,
+    is_enrolled,
+    unenroll_student,
     update_lecture,
 )
 
@@ -84,10 +93,29 @@ class CourseIndexView(LoginRequiredMixin, ListView):
     context_object_name = 'courses'
 
     def get_queryset(self):
-        """Возвращает курсы с преподавателями и числом лекций."""
-        return Course.objects.select_related('teacher').annotate(
-            lectures_count=Count('lectures')
+        """Возвращает курсы со счётчиками и признаком записи студента.
+
+        Оба `Count` считаются с `distinct=True`: без этого два соединения
+        перемножают строки и счётчики завышаются.
+        """
+        return (
+            Course.objects.select_related('teacher')
+            .annotate(
+                lectures_count=Count('lectures', distinct=True),
+                students_count=Count('students', distinct=True),
+                is_enrolled=Exists(
+                    CourseEnrollment.objects.filter(
+                        course=OuterRef('pk'),
+                        student=self.request.user,
+                    )
+                ),
+            )
         )
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['can_enroll'] = can_enroll(self.request.user)
+        return context
 
 
 class CourseDetailView(LoginRequiredMixin, DetailView):
@@ -111,6 +139,9 @@ class CourseDetailView(LoginRequiredMixin, DetailView):
             self.request.user,
             self.object,
         )
+        context['students_count'] = self.object.students.count()
+        context['is_enrolled'] = is_enrolled(self.request.user, self.object)
+        context['can_enroll'] = can_enroll(self.request.user)
         return context
 
 
@@ -177,6 +208,32 @@ class CourseDeleteView(CourseAdminRequiredMixin, DeleteView):
     def form_valid(self, form) -> HttpResponse:
         messages.success(self.request, 'Курс удалён.')
         return super().form_valid(form)
+
+
+class CourseEnrollView(LoginRequiredMixin, View):
+    """Записывает студента на курс.
+
+    Действие доступно только методом POST и только пользователю с ролью
+    студента: право проверяется сервисом, а не скрытой кнопкой.
+    """
+
+    def post(self, request, *args, **kwargs) -> HttpResponse:
+        """Создаёт запись на курс и возвращает на страницу курса."""
+        course = get_object_or_404(Course, pk=kwargs['pk'])
+        enroll_student(request.user, course)
+        messages.success(request, 'Вы записаны на курс.')
+        return redirect(course.get_absolute_url())
+
+
+class CourseUnenrollView(LoginRequiredMixin, View):
+    """Отписывает студента от курса."""
+
+    def post(self, request, *args, **kwargs) -> HttpResponse:
+        """Удаляет запись на курс и возвращает на страницу курса."""
+        course = get_object_or_404(Course, pk=kwargs['pk'])
+        unenroll_student(request.user, course)
+        messages.success(request, 'Вы отписаны от курса.')
+        return redirect(course.get_absolute_url())
 
 
 class LectureCreateView(LectureManagementMixin, CreateView):
