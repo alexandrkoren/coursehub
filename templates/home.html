@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+
+{% block title %}CourseHub — управление курсами{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-9">
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <h1 class="h3 mb-3">CourseHub</h1>
+        <p class="mb-2">
+          CourseHub — учебная платформа для организации курсов, выдачи заданий
+          по программированию, сбора студенческих решений и их проверки.
+        </p>
+        <p class="mb-0 text-muted">
+          Платформа объединяет учебный процесс и автоматическую проверку кода:
+          студент отправляет решение, система выполняет тесты, преподаватель
+          выставляет итоговую оценку и оставляет комментарий.
+        </p>
+      </div>
+    </div>
+
+    <div class="row g-3 mb-4">
+      <div class="col-md-4">
+        <div class="card h-100 shadow-sm">
+          <div class="card-body">
+            <h2 class="h5">Администратор</h2>
+            <p class="card-text small mb-0">
+              Управляет курсами, темами, заданиями и пользователями платформы.
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="card h-100 shadow-sm">
+          <div class="card-body">
+            <h2 class="h5">Преподаватель</h2>
+            <p class="card-text small mb-0">
+              Ведёт свои курсы, проверяет решения студентов, выставляет оценки
+              и оставляет обратную связь.
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="col-md-4">
+        <div class="card h-100 shadow-sm">
+          <div class="card-body">
+            <h2 class="h5">Студент</h2>
+            <p class="card-text small mb-0">
+              Записывается на курсы, просматривает задания, отправляет решения
+              и получает результаты проверки.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if user.is_authenticated %}
+      <div class="alert alert-success mb-0">
+        Вы вошли как <strong>{{ user.username }}</strong>
+        (роль: {{ user.get_role_display }}).
+        Разделы курсов и заданий находятся в разработке.
+      </div>
+    {% else %}
+      <div class="alert alert-info mb-0">
+        Чтобы начать работу, <a href="{% url 'accounts:login' %}">войдите</a>
+        или <a href="{% url 'accounts:signup' %}">зарегистрируйтесь</a>
+        как студент. Разделы курсов и заданий находятся в разработке.
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
