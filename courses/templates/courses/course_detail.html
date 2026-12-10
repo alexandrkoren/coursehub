@@ -59,6 +59,10 @@
               {{ lecture.created_at|date:'d.m.Y H:i' }}
             </p>
             <p class="mb-0">{{ lecture.content|linebreaksbr }}</p>
+            {% if lecture.document %}
+              <a class="btn btn-outline-primary btn-sm mt-2"
+                 href="{% url 'courses:lecture_document_download' lecture.pk %}">Скачать документ</a>
+            {% endif %}
           </div>
           {% if can_manage_lectures %}
             <div class="d-flex gap-2">

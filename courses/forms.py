@@ -4,7 +4,7 @@ from django import forms
 
 from accounts.models import User
 
-from .models import Course, Lecture
+from .models import LECTURE_DOCUMENT_EXTENSIONS, Course, Lecture
 
 _FORM_CONTROL_CLASS = 'form-control'
 _FORM_SELECT_CLASS = 'form-select'
@@ -12,6 +12,22 @@ _TEACHER_ROLE_ERROR = (
     'Преподавателем курса может быть только пользователь '
     'с ролью «Преподаватель».'
 )
+_LECTURE_DOCUMENT_HELP_TEXT = (
+    'Добавить pdf, md или другой текстовый файл с подробной информацией '
+    'о данной лекции'
+)
+
+
+class _LectureDocumentInput(forms.ClearableFileInput):
+    """Виджет документа лекции с русскими подписями.
+
+    Django хранит эти подписи атрибутами класса, а в проекте `LANGUAGE_CODE`
+    английский, поэтому переводим их здесь.
+    """
+
+    clear_checkbox_label = 'Удалить документ'
+    initial_text = 'Текущий документ:'
+    input_text = 'Заменить документ:'
 
 
 class CourseForm(forms.ModelForm):
@@ -53,13 +69,20 @@ class LectureForm(forms.ModelForm):
 
     class Meta:
         model = Lecture
-        fields = ('title', 'content', 'order')
+        fields = ('title', 'content', 'order', 'document')
         labels = {
             'title': 'Тема',
             'content': 'Содержание',
             'order': 'Порядок',
+            'document': 'Добавить документ',
         }
-        widgets = {'content': forms.Textarea(attrs={'rows': 8})}
+        help_texts = {'document': _LECTURE_DOCUMENT_HELP_TEXT}
+        widgets = {
+            'content': forms.Textarea(attrs={'rows': 8}),
+            'document': _LectureDocumentInput(
+                attrs={'accept': ', '.join(LECTURE_DOCUMENT_EXTENSIONS)}
+            ),
+        }
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

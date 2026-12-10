@@ -10,6 +10,7 @@ from .views import (
     CourseUpdateView,
     LectureCreateView,
     LectureDeleteView,
+    LectureDocumentDownloadView,
     LectureUpdateView,
 )
 
@@ -35,5 +36,10 @@ urlpatterns = [
         'lectures/<int:pk>/delete/',
         LectureDeleteView.as_view(),
         name='lecture_delete',
+    ),
+    path(
+        'lectures/<int:pk>/document/',
+        LectureDocumentDownloadView.as_view(),
+        name='lecture_document_download',
     ),
 ]

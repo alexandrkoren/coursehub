@@ -1,6 +1,7 @@
 """Сервисы приложения courses: права доступа и операции над лекциями."""
 
 from django.core.exceptions import PermissionDenied
+from django.core.files.storage import default_storage
 
 from accounts.models import User
 
@@ -40,14 +41,19 @@ def create_lecture(
     title: str,
     content: str,
     order: int = 0,
+    document=None,
 ) -> Lecture:
-    """Создаёт лекцию курса от имени пользователя с проверкой прав."""
+    """Создаёт лекцию курса от имени пользователя с проверкой прав.
+
+    Документ необязателен: пустое значение сохраняется как `''`, а не `NULL`.
+    """
     _ensure_can_manage_lectures(user, course)
     return Lecture.objects.create(
         course=course,
         title=title,
         content=content,
         order=order,
+        document=document or '',
     )
 
 
@@ -58,20 +64,57 @@ def update_lecture(
     title: str,
     content: str,
     order: int = 0,
+    document=None,
+    remove_document: bool = False,
 ) -> Lecture:
-    """Обновляет лекцию, проверяя права пользователя на её курс."""
+    """Обновляет лекцию, проверяя права пользователя на её курс.
+
+    Решение о документе принимает сервис: `remove_document=True` очищает его,
+    заданный `document` заменяет прежний файл, а пустое значение означает
+    «не трогать». Имя прежнего файла читается из базы: `ModelForm` перезаписывает
+    поле документа прямо в объекте ещё до вызова этого сервиса, поэтому в памяти
+    оно может быть уже новым. Заменённый или удалённый файл стирается с диска.
+    Файлы, удалённые через `/admin/` или каскадом вместе с курсом, на диске
+    остаются — это известное ограничение, такой мусор удаляют вручную.
+    """
     _ensure_can_manage_lectures(user, lecture.course)
+    stored_document = (
+        Lecture.objects.filter(pk=lecture.pk)
+        .values_list('document', flat=True)
+        .first()
+        or ''
+    )
+    if remove_document:
+        lecture.document = ''
+    elif document:
+        lecture.document = document
+
     lecture.title = title
     lecture.content = content
     lecture.order = order
     lecture.save()
+
+    if stored_document and (remove_document or document):
+        _delete_document_file(stored_document)
     return lecture
 
 
 def delete_lecture(user, lecture: Lecture) -> None:
-    """Удаляет лекцию, проверяя права пользователя на её курс."""
+    """Удаляет лекцию, проверяя права пользователя на её курс.
+
+    Вместе с лекцией с диска удаляется её документ. Каскадное удаление лекций
+    (например, при удалении курса) файлы не чистит — это известное ограничение.
+    """
     _ensure_can_manage_lectures(user, lecture.course)
+    document_name = lecture.document.name
     lecture.delete()
+    _delete_document_file(document_name)
+
+
+def _delete_document_file(storage_name: str) -> None:
+    """Удаляет файл документа с диска, если он существует."""
+    if storage_name and default_storage.exists(storage_name):
+        default_storage.delete(storage_name)
 
 
 def _ensure_can_manage_lectures(user, course: Course) -> None:

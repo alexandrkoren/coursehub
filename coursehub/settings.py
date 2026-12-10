@@ -125,6 +125,11 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
+# Загруженные файлы (документы лекций) лежат вне статики и не раздаются
+# напрямую: доступ к ним идёт через вьюху с проверкой прав.
+MEDIA_URL = 'media/'
+MEDIA_ROOT = BASE_DIR / 'media'
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 

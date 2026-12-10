@@ -4,12 +4,16 @@
 вызывают сервис и рендерят шаблон.
 """
 
+from pathlib import Path
+
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count
-from django.http import HttpResponse
+from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
+from django.views import View
 from django.views.generic import (
     CreateView,
     DeleteView,
@@ -23,6 +27,7 @@ from .models import Course, Lecture
 from .services import (
     can_manage_course,
     can_manage_lectures,
+    can_view_course,
     create_lecture,
     delete_lecture,
     update_lecture,
@@ -194,6 +199,7 @@ class LectureCreateView(LectureManagementMixin, CreateView):
             title=form.cleaned_data['title'],
             content=form.cleaned_data['content'],
             order=form.cleaned_data['order'],
+            document=form.files.get('document'),
         )
         messages.success(self.request, 'Лекция добавлена.')
         return redirect(self.get_success_url())
@@ -217,12 +223,21 @@ class LectureUpdateView(LectureManagementMixin, UpdateView):
         return context
 
     def form_valid(self, form) -> HttpResponse:
+        """Обновляет лекцию, различая замену и удаление документа.
+
+        `form.cleaned_data['document']` не годится как признак замены: если
+        новый файл не выбран, Django возвращает в нём прежний `FieldFile`
+        («оставить как есть»). Поэтому новый файл берётся напрямую из
+        `form.files`, а очистка распознаётся по `False` из снятого чекбокса.
+        """
         update_lecture(
             self.request.user,
             self.object,
             title=form.cleaned_data['title'],
             content=form.cleaned_data['content'],
             order=form.cleaned_data['order'],
+            document=form.files.get('document'),
+            remove_document=form.cleaned_data['document'] is False,
         )
         messages.success(self.request, 'Лекция обновлена.')
         return redirect(self.get_success_url())
@@ -248,4 +263,29 @@ class LectureDeleteView(LectureManagementMixin, DeleteView):
         delete_lecture(self.request.user, self.object)
         messages.success(self.request, 'Лекция удалена.')
         return redirect(self.get_success_url())
+
+
+class LectureDocumentDownloadView(LoginRequiredMixin, View):
+    """Отдаёт документ лекции авторизованному пользователю.
+
+    Файлы лежат в `MEDIA_ROOT` и не раздаются напрямую: скачивание идёт через
+    эту вьюху, которая проверяет право на просмотр курса, отдаёт файл как
+    вложение и не раскрывает путь на диске.
+    """
+
+    def get(self, request, *args, **kwargs) -> FileResponse:
+        """Возвращает документ лекции в виде скачиваемого файла."""
+        lecture = get_object_or_404(
+            Lecture.objects.select_related('course'),
+            pk=kwargs['pk'],
+        )
+        if not can_view_course(request.user, lecture.course):
+            raise PermissionDenied('Недостаточно прав для скачивания документа.')
+        if not lecture.document:
+            raise Http404('У лекции нет документа.')
+        return FileResponse(
+            lecture.document.open('rb'),
+            as_attachment=True,
+            filename=Path(lecture.document.name).name,
+        )
 

@@ -1,11 +1,62 @@
 """Модели приложения courses: курсы и лекции."""
 
+from pathlib import Path
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.urls import reverse
+from django.utils.text import get_valid_filename
 
 from accounts.models import User
+
+# Расширения, которые разрешено прикреплять к лекции: PDF и текстовые файлы.
+LECTURE_DOCUMENT_EXTENSIONS: tuple[str, ...] = (
+    '.pdf',
+    '.md',
+    '.markdown',
+    '.txt',
+    '.rst',
+)
+LECTURE_DOCUMENT_MAX_SIZE = 5 * 1024 * 1024  # 5 МБ
+
+_LECTURE_DOCUMENT_EXTENSIONS_ERROR = (
+    'Допустимы только файлы форматов: pdf, md, markdown, txt, rst.'
+)
+_LECTURE_DOCUMENT_EMPTY_ERROR = 'Файл пустой.'
+_LECTURE_DOCUMENT_SIZE_ERROR = (
+    'Размер документа не должен превышать '
+    f'{LECTURE_DOCUMENT_MAX_SIZE // (1024 * 1024)} МБ.'
+)
+
+
+def lecture_document_upload_to(instance: 'Lecture', filename: str) -> str:
+    """Возвращает безопасный путь загрузки документа лекции.
+
+    Из присланного имени берётся только basename (защита от path traversal),
+    затем имя очищается `get_valid_filename`. Файлы раскладываются по курсам,
+    а совпадения имён storage разрешает сам.
+    """
+    return f'lectures/{instance.course_id}/{get_valid_filename(Path(filename).name)}'
+
+
+def validate_lecture_document(value) -> None:
+    """Проверяет расширение и размер загружаемого документа лекции.
+
+    MIME-тип, присланный клиентом, не используется: он недоверенный. Пустое
+    значение допустимо — документ у лекции необязателен. Файл нулевого размера
+    обычно отсекает сама форма поля (`allow_empty_file=False`), но проверка
+    остаётся и здесь: она закрывает пути без формы, например `full_clean()`
+    на объекте.
+    """
+    if not value:
+        return
+    if Path(value.name).suffix.lower() not in LECTURE_DOCUMENT_EXTENSIONS:
+        raise ValidationError(_LECTURE_DOCUMENT_EXTENSIONS_ERROR)
+    if value.size == 0:
+        raise ValidationError(_LECTURE_DOCUMENT_EMPTY_ERROR)
+    if value.size > LECTURE_DOCUMENT_MAX_SIZE:
+        raise ValidationError(_LECTURE_DOCUMENT_SIZE_ERROR)
 
 
 class Course(models.Model):
@@ -70,6 +121,12 @@ class Lecture(models.Model):
     )
     title = models.CharField(max_length=200, verbose_name='тема')
     content = models.TextField(verbose_name='содержание')
+    document = models.FileField(
+        upload_to=lecture_document_upload_to,
+        validators=[validate_lecture_document],
+        blank=True,
+        verbose_name='документ',
+    )
     order = models.PositiveIntegerField(default=0, verbose_name='порядок')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='создана')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='обновлена')

@@ -69,6 +69,15 @@ Conceptual attributes:
 Implementation notes (`courses` app):
 - `Lecture.course` — ForeignKey на курс, `on_delete=CASCADE`.
 - Лекции упорядочены по `order`, затем по времени создания.
+- `Lecture.document` — необязательный `FileField` (`blank=True`, без `null`):
+  документ лекции, который скачивают студенты.
+- Разрешённые расширения и лимит размера заданы константами `courses.models`
+  (`LECTURE_DOCUMENT_EXTENSIONS`, `LECTURE_DOCUMENT_MAX_SIZE`) и проверяются
+  валидатором поля `validate_lecture_document`, поэтому правило действует и в
+  форме, и в админке.
+- Файлы сохраняются в `MEDIA_ROOT` по пути `lectures/<course_id>/<имя>`
+  (`lecture_document_upload_to`), имя очищается через `get_valid_filename`.
+- Изменение схемы внесено миграцией `courses/0002_lecture_document.py`.
 
 ### CourseEnrollment
 
