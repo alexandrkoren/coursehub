@@ -24,6 +24,9 @@ DOCUMENT_HELP_TEXT = (
     'Добавить pdf, md или другой текстовый файл с подробной информацией '
     'о данной лекции'
 )
+# Роли, которым документ доступен на чтение: студент, владелец курса,
+# посторонний преподаватель и администратор.
+VIEWER_FIXTURES = ['student_user', 'teacher_user', 'other_teacher', 'admin_user']
 
 
 @pytest.fixture
@@ -39,6 +42,15 @@ def lecture_with_document(lecture, media_root):
     lecture.document = pdf_file()
     lecture.save()
     return lecture
+
+
+@pytest.fixture
+def other_teacher(make_user, django_user_model):
+    """Преподаватель, не закреплённый за курсом тестовой лекции."""
+    return make_user(
+        username='other_teacher',
+        role=django_user_model.Role.TEACHER,
+    )
 
 
 def pdf_file(
@@ -78,6 +90,7 @@ class TestLectureDocumentModel:
 
     def test_validator_accepts_empty_value(self):
         validate_lecture_document(None)
+
 
 class TestLectureDocumentForm:
     """Валидация документа в форме лекции."""
@@ -146,6 +159,7 @@ class TestLectureDocumentForm:
         assert field.widget.attrs['accept'] == ', '.join(
             LECTURE_DOCUMENT_EXTENSIONS
         )
+
 
 class TestLectureDocumentUpload:
     """Загрузка документа через страницы лекции."""
@@ -243,6 +257,7 @@ class TestLectureDocumentUpload:
         assert response.status_code == 403
         assert not course.lectures.exists()
 
+
 class TestLectureDocumentDownload:
     """Скачивание документа лекции."""
 
@@ -305,6 +320,146 @@ class TestLectureDocumentDownload:
         assert response.status_code == 302
         assert response.url.startswith(reverse('accounts:login'))
         assert 'next=' in response.url
+
+    @pytest.mark.parametrize('viewer_fixture', VIEWER_FIXTURES)
+    def test_any_authenticated_user_downloads_document(
+        self,
+        client,
+        request,
+        lecture_with_document,
+        viewer_fixture,
+    ):
+        """Документ скачивает любой вошедший пользователь.
+
+        `teacher_user` — владелец курса, `other_teacher` — преподаватель без
+        отношения к курсу. Модели зачисления в проекте нет, поэтому «свой» и
+        «чужой» студент неразличимы: чтение открыто любому студенту.
+        """
+        client.force_login(request.getfixturevalue(viewer_fixture))
+
+        response = client.get(
+            reverse(
+                'courses:lecture_document_download',
+                args=[lecture_with_document.pk],
+            )
+        )
+
+        assert response.status_code == 200
+        assert response['Content-Disposition'].startswith('attachment;')
+        assert b''.join(response.streaming_content) == PDF_CONTENT
+
+    def test_document_of_course_without_teacher_is_downloadable(
+        self,
+        client,
+        student_user,
+        course_without_teacher,
+        media_root,
+    ):
+        """Чтение не зависит от того, кто ведёт лекции курса."""
+        lecture = Lecture.objects.create(
+            course=course_without_teacher,
+            title='Лекция без преподавателя',
+            content='Текст лекции',
+            order=1,
+            document=pdf_file(),
+        )
+        client.force_login(student_user)
+
+        response = client.get(
+            reverse('courses:lecture_document_download', args=[lecture.pk])
+        )
+
+        assert response.status_code == 200
+        assert b''.join(response.streaming_content) == PDF_CONTENT
+
+
+class TestLectureDocumentPermissions:
+    """Управление документом отделено от доступа на чтение."""
+
+    def test_other_teacher_cannot_replace_document(
+        self,
+        client,
+        other_teacher,
+        lecture_with_document,
+        media_root,
+    ):
+        document_name = lecture_with_document.document.name
+        client.force_login(other_teacher)
+
+        response = client.post(
+            reverse('courses:lecture_update', args=[lecture_with_document.pk]),
+            {**lecture_form_data(), 'document': pdf_file('new.md', b'# new')},
+        )
+
+        assert response.status_code == 403
+        lecture_with_document.refresh_from_db()
+        assert lecture_with_document.document.name == document_name
+        assert (Path(media_root) / document_name).exists()
+
+    def test_student_cannot_clear_document(
+        self,
+        client,
+        student_user,
+        lecture_with_document,
+        media_root,
+    ):
+        document_name = lecture_with_document.document.name
+        client.force_login(student_user)
+
+        response = client.post(
+            reverse('courses:lecture_update', args=[lecture_with_document.pk]),
+            {**lecture_form_data(), 'document-clear': 'on'},
+        )
+
+        assert response.status_code == 403
+        lecture_with_document.refresh_from_db()
+        assert lecture_with_document.document.name == document_name
+        assert (Path(media_root) / document_name).exists()
+
+    def test_student_downloads_but_cannot_delete_lecture(
+        self,
+        client,
+        student_user,
+        lecture_with_document,
+        media_root,
+    ):
+        """Чтение разрешено, удаление — нет: обе проверки на сервере."""
+        document_name = lecture_with_document.document.name
+        client.force_login(student_user)
+
+        download = client.get(
+            reverse(
+                'courses:lecture_document_download',
+                args=[lecture_with_document.pk],
+            )
+        )
+        delete = client.post(
+            reverse('courses:lecture_delete', args=[lecture_with_document.pk])
+        )
+
+        assert download.status_code == 200
+        assert delete.status_code == 403
+        assert (Path(media_root) / document_name).exists()
+
+    def test_admin_uploads_document_to_teachers_course(
+        self,
+        client,
+        admin_user,
+        course,
+        media_root,
+    ):
+        """Администратор ведёт лекции любого курса, включая чужие."""
+        client.force_login(admin_user)
+
+        response = client.post(
+            reverse('courses:lecture_create', args=[course.pk]),
+            {**lecture_form_data(), 'document': pdf_file()},
+        )
+
+        assert response.status_code == 302
+        lecture = course.lectures.get(title='Лекция')
+        assert (Path(media_root) / lecture.document.name).exists()
+
 
 class TestLectureDocumentLifecycle:
     """Замена, очистка и удаление документа."""
@@ -410,6 +565,33 @@ class TestLectureDocumentPages:
             in content
         )
         assert DOWNLOAD_LINK_TEXT in content
+
+    @pytest.mark.parametrize('viewer_fixture', VIEWER_FIXTURES)
+    def test_download_link_is_visible_to_every_role(
+        self,
+        client,
+        request,
+        lecture_with_document,
+        viewer_fixture,
+    ):
+        """Ссылка на документ есть у всех ролей и не раскрывает путь к файлу."""
+        client.force_login(request.getfixturevalue(viewer_fixture))
+        document_name = Path(lecture_with_document.document.name).name
+
+        content = client.get(
+            lecture_with_document.course.get_absolute_url()
+        ).content.decode()
+
+        assert DOWNLOAD_LINK_TEXT in content
+        assert (
+            reverse(
+                'courses:lecture_document_download',
+                args=[lecture_with_document.pk],
+            )
+            in content
+        )
+        assert 'media/' not in content
+        assert document_name not in content
 
     def test_detail_page_hides_link_without_document(
         self,
