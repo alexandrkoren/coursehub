@@ -92,4 +92,58 @@
 {% else %}
   <div class="alert alert-info mb-0">Лекций пока нет.</div>
 {% endif %}
+
+<div class="d-flex justify-content-between align-items-center mb-3 mt-4">
+  <h2 class="h5 mb-0">Контрольные работы</h2>
+  {% if can_manage_lectures %}
+    <a class="btn btn-primary btn-sm"
+       href="{% url 'courses:quiz_create' course.pk %}">Добавить контрольную работу</a>
+  {% endif %}
+</div>
+
+{% if quiz_rows %}
+  <div class="list-group shadow-sm">
+    {% for row in quiz_rows %}
+      <div class="list-group-item">
+        <div class="d-flex justify-content-between align-items-start gap-3">
+          <div>
+            <h3 class="h6 mb-1">
+              <a class="link-primary text-decoration-none"
+                 href="{{ row.quiz.get_absolute_url }}">{{ row.quiz.title }}</a>
+            </h3>
+            <p class="text-muted small mb-1">
+              Вопросов: {{ row.quiz.question_count }}
+              &middot; Вариантов: {{ row.quiz.variants_count }}
+              {% if can_manage_lectures %}
+                &middot; Попыток: {{ row.quiz.attempts_count }}
+              {% endif %}
+            </p>
+            {% if can_manage_lectures and row.quiz.variants_count < students_count %}
+              <p class="text-warning small mb-1">
+                Вариантов меньше, чем записанных студентов — перегенерируйте работу.
+              </p>
+            {% endif %}
+          </div>
+          <div class="d-flex gap-2">
+            {% if can_enroll and row.attempt %}
+              <a class="btn btn-outline-primary btn-sm"
+                 href="{% url 'courses:quiz_result' row.attempt.pk %}">
+                Результат: {{ row.attempt.score }} из {{ row.attempt.max_score }}
+              </a>
+            {% elif can_enroll and row.quiz.variants_count %}
+              <a class="btn btn-success btn-sm"
+                 href="{% url 'courses:quiz_take' row.quiz.pk %}">Пройти тест</a>
+            {% endif %}
+            {% if can_manage_lectures %}
+              <a class="btn btn-outline-secondary btn-sm"
+                 href="{{ row.quiz.get_absolute_url }}">Открыть</a>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="alert alert-info mb-0">Контрольных работ пока нет.</div>
+{% endif %}
 {% endblock %}

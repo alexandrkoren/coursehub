@@ -4,6 +4,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils.text import get_valid_filename
@@ -19,6 +20,10 @@ LECTURE_DOCUMENT_EXTENSIONS: tuple[str, ...] = (
     '.rst',
 )
 LECTURE_DOCUMENT_MAX_SIZE = 5 * 1024 * 1024  # 5 МБ
+
+# Контрольные работы: предел числа вопросов и число вариантов ответа на вопрос.
+QUIZ_MAX_QUESTION_COUNT = 20
+QUIZ_OPTION_COUNT = 4
 
 _LECTURE_DOCUMENT_EXTENSIONS_ERROR = (
     'Допустимы только файлы форматов: pdf, md, markdown, txt, rst.'
@@ -187,3 +192,132 @@ class Lecture(models.Model):
 
     def __str__(self) -> str:
         return f'{self.course.title}: {self.title}'
+
+
+class Quiz(models.Model):
+    """Контрольная работа курса, опирающаяся на выбранные лекции."""
+
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.CASCADE,
+        related_name='quizzes',
+        verbose_name='курс',
+    )
+    title = models.CharField(max_length=200, verbose_name='название')
+    question_count = models.PositiveIntegerField(
+        validators=(
+            MinValueValidator(1),
+            MaxValueValidator(QUIZ_MAX_QUESTION_COUNT),
+        ),
+        verbose_name='количество вопросов',
+    )
+    lectures = models.ManyToManyField(
+        Lecture,
+        related_name='quizzes',
+        verbose_name='лекции',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='создана')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='обновлена')
+
+    class Meta:
+        ordering = ('-created_at',)
+        verbose_name = 'контрольная работа'
+        verbose_name_plural = 'контрольные работы'
+
+    def __str__(self) -> str:
+        return f'{self.course.title}: {self.title}'
+
+    def get_absolute_url(self) -> str:
+        """Возвращает страницу контрольной работы."""
+        return reverse('courses:quiz_detail', args=[self.pk])
+
+
+class QuizVariant(models.Model):
+    """Вариант контрольной работы, сгенерированный моделью.
+
+    Вопросы хранятся одним JSON-документом: их присылает модель целиком, а
+    читаются они всегда вместе с вариантом. Структура строго проверяется в
+    `courses.ai._parse_quiz_payload`.
+    """
+
+    quiz = models.ForeignKey(
+        Quiz,
+        on_delete=models.CASCADE,
+        related_name='variants',
+        verbose_name='контрольная работа',
+    )
+    number = models.PositiveIntegerField(verbose_name='номер')
+    questions = models.JSONField(verbose_name='вопросы')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='создан')
+
+    class Meta:
+        ordering = ('number',)
+        verbose_name = 'вариант работы'
+        verbose_name_plural = 'варианты работ'
+        constraints = (
+            models.UniqueConstraint(
+                fields=('quiz', 'number'),
+                name='unique_quiz_variant',
+                violation_error_message='Вариант с таким номером уже существует.',
+            ),
+        )
+
+    def __str__(self) -> str:
+        return f'{self.quiz.title} — вариант {self.number}'
+
+
+class QuizAttempt(models.Model):
+    """Попытка студента пройти контрольную работу.
+
+    Попытка одна: повторно пройти работу нельзя, ограничение
+    `unique_quiz_attempt` не даёт создать вторую запись.
+    """
+
+    quiz = models.ForeignKey(
+        Quiz,
+        on_delete=models.CASCADE,
+        related_name='attempts',
+        verbose_name='контрольная работа',
+    )
+    variant = models.ForeignKey(
+        QuizVariant,
+        on_delete=models.CASCADE,
+        related_name='attempts',
+        verbose_name='вариант',
+    )
+    student = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='quiz_attempts',
+        limit_choices_to={'role': User.Role.STUDENT},
+        verbose_name='студент',
+    )
+    answers = models.JSONField(verbose_name='ответы')
+    score = models.PositiveIntegerField(verbose_name='баллы')
+    max_score = models.PositiveIntegerField(verbose_name='максимум')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='пройдена')
+
+    class Meta:
+        ordering = ('-created_at',)
+        verbose_name = 'попытка прохождения'
+        verbose_name_plural = 'попытки прохождения'
+        constraints = (
+            models.UniqueConstraint(
+                fields=('quiz', 'student'),
+                name='unique_quiz_attempt',
+                violation_error_message='Студент уже проходил эту работу.',
+            ),
+        )
+
+    def __str__(self) -> str:
+        return (
+            f'{self.student.username}: {self.quiz.title} '
+            f'({self.score}/{self.max_score})'
+        )
+
+    @property
+    def percent(self) -> int:
+        """Возвращает долю верных ответов в процентах."""
+        if not self.max_score:
+            return 0
+        return round(self.score * 100 / self.max_score)

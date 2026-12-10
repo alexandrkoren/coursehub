@@ -15,6 +15,12 @@ from .views import (
     LectureDeleteView,
     LectureDocumentDownloadView,
     LectureUpdateView,
+    QuizCreateView,
+    QuizDeleteView,
+    QuizDetailView,
+    QuizGenerateView,
+    QuizResultView,
+    QuizTakeView,
 )
 
 app_name = 'courses'
@@ -51,5 +57,23 @@ urlpatterns = [
         'lectures/generate-content/',
         LectureContentGenerateView.as_view(),
         name='lecture_generate_content',
+    ),
+    path(
+        '<int:course_pk>/quizzes/create/',
+        QuizCreateView.as_view(),
+        name='quiz_create',
+    ),
+    path('quizzes/<int:pk>/', QuizDetailView.as_view(), name='quiz_detail'),
+    path(
+        'quizzes/<int:pk>/generate/',
+        QuizGenerateView.as_view(),
+        name='quiz_generate',
+    ),
+    path('quizzes/<int:pk>/delete/', QuizDeleteView.as_view(), name='quiz_delete'),
+    path('quizzes/<int:pk>/take/', QuizTakeView.as_view(), name='quiz_take'),
+    path(
+        'quizzes/attempts/<int:pk>/',
+        QuizResultView.as_view(),
+        name='quiz_result',
     ),
 ]

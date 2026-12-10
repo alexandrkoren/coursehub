@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+
+{% block title %}CourseHub — результат работы{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'courses:index' %}">Курсы</a></li>
+    <li class="breadcrumb-item">
+      <a href="{{ attempt.quiz.course.get_absolute_url }}">{{ attempt.quiz.course.title }}</a>
+    </li>
+    <li class="breadcrumb-item">
+      <a href="{{ attempt.quiz.get_absolute_url }}">{{ attempt.quiz.title }}</a>
+    </li>
+    <li class="breadcrumb-item active" aria-current="page">Результат</li>
+  </ol>
+</nav>
+
+<h1 class="h4 mb-1">{{ attempt.quiz.title }}</h1>
+<p class="text-muted mb-3">
+  {{ attempt.student.username }} — вариант {{ attempt.variant.number }}
+</p>
+
+<div class="alert {% if attempt.score == attempt.max_score %}alert-success{% else %}alert-info{% endif %}">
+  Оценка: {{ attempt.score }} из {{ attempt.max_score }} ({{ attempt.percent }}%)
+</div>
+
+<h2 class="h5 mb-3">Разбор ответов</h2>
+<div class="list-group shadow-sm">
+  {% for row in rows %}
+    <div class="list-group-item
+                {% if row.is_correct %}list-group-item-success{% else %}list-group-item-danger{% endif %}">
+      <p class="fw-semibold mb-2">{{ row.number }}. {{ row.text }}</p>
+      <p class="mb-1 small">Ваш ответ: {{ row.chosen_text|default:'— нет ответа —' }}</p>
+      {% if not row.is_correct %}
+        <p class="mb-0 small">Правильный ответ: {{ row.correct_text }}</p>
+      {% endif %}
+    </div>
+  {% endfor %}
+</div>
+
+<a class="btn btn-outline-secondary mt-4"
+   href="{{ attempt.quiz.course.get_absolute_url }}">К курсу</a>
+{% endblock %}

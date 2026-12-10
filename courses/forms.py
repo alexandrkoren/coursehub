@@ -4,7 +4,13 @@ from django import forms
 
 from accounts.models import User
 
-from .models import LECTURE_DOCUMENT_EXTENSIONS, Course, Lecture
+from .models import (
+    LECTURE_DOCUMENT_EXTENSIONS,
+    QUIZ_MAX_QUESTION_COUNT,
+    Course,
+    Lecture,
+    Quiz,
+)
 
 _FORM_CONTROL_CLASS = 'form-control'
 _FORM_SELECT_CLASS = 'form-select'
@@ -88,3 +94,50 @@ class LectureForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         for field in self.fields.values():
             field.widget.attrs['class'] = _FORM_CONTROL_CLASS
+
+
+class QuizForm(forms.ModelForm):
+    """Форма создания контрольной работы.
+
+    Список лекций ограничен лекциями курса, который передаёт вьюха: работа
+    курса не может опираться на чужие лекции.
+    """
+
+    class Meta:
+        model = Quiz
+        fields = ('title', 'question_count', 'lectures')
+        labels = {
+            'title': 'Название',
+            'question_count': 'Количество вопросов',
+            'lectures': 'Лекции, на которые опирается работа',
+        }
+        widgets = {
+            'question_count': forms.NumberInput(
+                attrs={'min': 1, 'max': QUIZ_MAX_QUESTION_COUNT}
+            ),
+            'lectures': forms.CheckboxSelectMultiple(),
+        }
+
+    def __init__(self, *args, course: Course | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.course = course
+        if course is None:
+            self.fields['lectures'].queryset = Lecture.objects.none()
+        else:
+            self.fields['lectures'].queryset = course.lectures.all()
+        self.fields['title'].widget.attrs['class'] = _FORM_CONTROL_CLASS
+        self.fields['question_count'].widget.attrs['class'] = _FORM_CONTROL_CLASS
+        self.fields['lectures'].widget.attrs['class'] = 'form-check-input'
+
+    def clean_lectures(self):
+        """Требует выбрать хотя бы одну лекцию именно этого курса."""
+        lectures = self.cleaned_data['lectures']
+        if not lectures:
+            raise forms.ValidationError('Выберите хотя бы одну лекцию.')
+        if self.course is not None and any(
+            lecture.course_id != self.course.pk for lecture in lectures
+        ):
+            raise forms.ValidationError(
+                'Все лекции должны принадлежать этому курсу.'
+            )
+        return lectures

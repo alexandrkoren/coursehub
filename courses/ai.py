@@ -18,6 +18,8 @@ from pathlib import Path
 
 from django.conf import settings
 
+from .models import QUIZ_MAX_QUESTION_COUNT, QUIZ_OPTION_COUNT
+
 logger = logging.getLogger(__name__)
 
 AI_SUPPORTED_EXTENSIONS: tuple[str, ...] = ('.md', '.markdown', '.txt', '.rst')
@@ -43,6 +45,21 @@ _SYSTEM_PROMPT = (
     'Ты преподаватель вуза. По присланному материалу лекции составь подробный '
     'конспект на русском языке: определения, ключевые идеи, примеры и выводы. '
     'Верни только текст конспекта, без пояснений и без обрамляющей разметки.'
+)
+
+# Контрольная работа генерируется одним запросом: вариантов может быть до
+# AI_QUIZ_MAX_VARIANTS, поэтому ответ длиннее, чем у конспекта.
+AI_QUIZ_MAX_VARIANTS = 20
+AI_QUIZ_MAX_OUTPUT_TOKENS = 4000
+_AI_QUIZ_SYSTEM_PROMPT = (
+    'Ты преподаватель вуза. Составь контрольную работу по присланному материалу '
+    'лекций на русском языке: ровно {variants} вариантов, в каждом ровно '
+    '{questions} вопросов, у каждого вопроса ровно {options} варианта ответа и '
+    'ровно один правильный. Варианты не должны повторять вопросы друг друга. '
+    'Верни СТРОГО JSON без пояснений и без Markdown-обёрток в виде '
+    '{{"variants": [{{"questions": [{{"text": "текст вопроса", '
+    '"options": ["вариант 1", "вариант 2", "вариант 3", "вариант 4"], '
+    '"correct": 0}}]}}]}}, где "correct" — индекс правильного варианта.'
 )
 
 
@@ -207,3 +224,132 @@ def generate_lecture_content(file_obj, filename: str) -> str:
     return _parse_completion(
         _request_completion(payload, api_key=api_key, base_url=base_url)
     )
+
+
+def _quiz_system_prompt(question_count: int, variants_count: int) -> str:
+    """Собирает системный запрос для генерации контрольной работы."""
+    return _AI_QUIZ_SYSTEM_PROMPT.format(
+        variants=variants_count,
+        questions=question_count,
+        options=QUIZ_OPTION_COUNT,
+    )
+
+
+def generate_quiz_variants(
+    material: str,
+    question_count: int,
+    variants_count: int,
+) -> list[list[dict]]:
+    """Генерирует варианты контрольной работы по материалу лекций.
+
+    Возвращает список вариантов, в каждом — список вопросов вида
+    `{'text': str, 'options': [str, ...], 'correct': int}`. Ничего не сохраняет:
+    запись вариантов в базу выполняет сервис `courses.services`.
+    """
+    if not 1 <= question_count <= QUIZ_MAX_QUESTION_COUNT:
+        raise AiGenerationError('Недопустимое количество вопросов.')
+    if not 1 <= variants_count <= AI_QUIZ_MAX_VARIANTS:
+        raise AiGenerationError('Недопустимое количество вариантов.')
+    text = (material or '').strip()[:AI_MAX_INPUT_CHARS]
+    if not text:
+        raise AiUnsupportedDocumentError('Нет материала для генерации работы.')
+    base_url, model, api_key = _ai_settings()
+    payload = {
+        'model': model,
+        'messages': [
+            {
+                'role': 'system',
+                'content': _quiz_system_prompt(question_count, variants_count),
+            },
+            {'role': 'user', 'content': text},
+        ],
+        'temperature': 0.4,
+        'max_tokens': AI_QUIZ_MAX_OUTPUT_TOKENS,
+    }
+    data = _request_completion(payload, api_key=api_key, base_url=base_url)
+    return _parse_quiz_payload(data, question_count, variants_count)
+
+
+def _parse_quiz_payload(
+    data: dict,
+    question_count: int,
+    variants_count: int,
+) -> list[list[dict]]:
+    """Проверяет ответ модели и возвращает вопросы по вариантам."""
+    try:
+        content = data['choices'][0]['message']['content']
+    except (KeyError, IndexError, TypeError) as error:
+        logger.warning('Модель вернула ответ неизвестной структуры.')
+        raise AiGenerationError(AI_UNAVAILABLE_ERROR) from error
+    if not isinstance(content, str):
+        logger.warning('Модель вернула ответ без текста.')
+        raise AiGenerationError(AI_UNAVAILABLE_ERROR)
+    raw_variants = _extract_variants(content)
+    if len(raw_variants) != variants_count:
+        logger.warning(
+            'Модель вернула %s вариантов вместо %s.',
+            len(raw_variants),
+            variants_count,
+        )
+        raise AiGenerationError('Модель вернула другое количество вариантов.')
+    return [
+        _validate_questions(variant, question_count) for variant in raw_variants
+    ]
+
+
+def _extract_variants(content: str) -> list:
+    """Достаёт список вариантов из текста ответа модели."""
+    text = content.strip()
+    if text.startswith('```'):
+        text = '\n'.join(
+            line
+            for line in text.splitlines()
+            if not line.strip().startswith('```')
+        ).strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError as error:
+        logger.warning('Ответ модели не является JSON.')
+        raise AiGenerationError('Модель вернула ответ не в формате JSON.') from error
+    if isinstance(parsed, dict):
+        parsed = parsed.get('variants')
+    if not isinstance(parsed, list):
+        logger.warning('Модель вернула ответ неожиданной структуры.')
+        raise AiGenerationError('Модель вернула ответ неожиданной структуры.')
+    return parsed
+
+
+def _validate_questions(variant, question_count: int) -> list[dict]:
+    """Проверяет вопросы одного варианта работы."""
+    if isinstance(variant, dict):
+        variant = variant.get('questions')
+    if not isinstance(variant, list) or len(variant) != question_count:
+        logger.warning('Модель вернула другое количество вопросов.')
+        raise AiGenerationError('Модель вернула другое количество вопросов.')
+    return [_validate_question(item) for item in variant]
+
+
+def _validate_question(item) -> dict:
+    """Проверяет один вопрос и приводит его к ожидаемому виду."""
+    if not isinstance(item, dict):
+        logger.warning('Модель вернула вопрос неожиданной структуры.')
+        raise AiGenerationError('Модель вернула вопрос неожиданной структуры.')
+    text = item.get('text')
+    options = item.get('options')
+    correct = item.get('correct')
+    if not isinstance(text, str) or not text.strip():
+        raise AiGenerationError('Модель вернула вопрос без текста.')
+    if not isinstance(options, list) or len(options) != QUIZ_OPTION_COUNT:
+        raise AiGenerationError('Модель вернула неверное число вариантов ответа.')
+    cleaned_options = [str(option).strip() for option in options]
+    if any(not option for option in cleaned_options):
+        raise AiGenerationError('Модель вернула пустой вариант ответа.')
+    if isinstance(correct, bool) or not isinstance(correct, int):
+        raise AiGenerationError('Модель не указала правильный вариант ответа.')
+    if not 0 <= correct < QUIZ_OPTION_COUNT:
+        raise AiGenerationError('Модель указала неверный правильный ответ.')
+    return {
+        'text': text.strip(),
+        'options': cleaned_options,
+        'correct': correct,
+    }

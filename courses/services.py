@@ -1,11 +1,30 @@
 """Сервисы приложения courses: права доступа и операции над лекциями."""
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
+from django.db import transaction
+from django.db.models import Count
 
 from accounts.models import User
 
-from .models import Course, CourseEnrollment, Lecture
+from . import ai
+from .models import (
+    QUIZ_OPTION_COUNT,
+    Course,
+    CourseEnrollment,
+    Lecture,
+    Quiz,
+    QuizAttempt,
+    QuizVariant,
+)
+
+
+class QuizGenerationError(ValueError):
+    """Контрольную работу нельзя сгенерировать (нет студентов, есть попытки)."""
+
+
+class QuizUnavailableError(ValueError):
+    """Работа недоступна студенту: варианты ещё не сгенерированы."""
 
 
 def can_manage_course(user, course: Course | None = None) -> bool:
@@ -143,6 +162,148 @@ def _ensure_can_enroll(user) -> None:
     """Прерывает операцию, если пользователь не вправе записываться на курсы."""
     if not can_enroll(user):
         raise PermissionDenied('Записываться на курсы может только студент.')
+
+
+def create_quiz(
+    user,
+    course: Course,
+    *,
+    title: str,
+    question_count: int,
+    lectures,
+) -> Quiz:
+    """Создаёт контрольную работу курса с проверкой прав.
+
+    Работа может опираться только на лекции своего курса.
+    """
+    _ensure_can_manage_lectures(user, course)
+    lecture_list = list(lectures)
+    if not lecture_list:
+        raise ValidationError('Выберите хотя бы одну лекцию.')
+    if any(lecture.course_id != course.pk for lecture in lecture_list):
+        raise ValidationError('Все лекции должны принадлежать этому курсу.')
+    quiz = Quiz.objects.create(
+        course=course,
+        title=title,
+        question_count=question_count,
+    )
+    quiz.lectures.set(lecture_list)
+    return quiz
+
+
+def delete_quiz(user, quiz: Quiz) -> None:
+    """Удаляет работу вместе с вариантами и попытками."""
+    _ensure_can_manage_lectures(user, quiz.course)
+    quiz.delete()
+
+
+def build_quiz_material(quiz: Quiz) -> str:
+    """Собирает материал лекций для генерации работы.
+
+    В материал попадают содержимое лекций и текст приложенных документов
+    поддерживаемых форматов; PDF пропускается, поскольку разобрать его без
+    отдельной библиотеки нельзя.
+    """
+    parts: list[str] = []
+    for lecture in quiz.lectures.all():
+        parts.append(f'Лекция: {lecture.title}\n{lecture.content}')
+        document_name = lecture.document.name
+        if document_name and ai.is_text_document_supported(document_name):
+            document = lecture.document.open('rb')
+            try:
+                parts.append(ai.extract_document_text(document, document_name))
+            finally:
+                document.close()
+    return '\n\n'.join(parts)[:ai.AI_MAX_INPUT_CHARS]
+
+
+def generate_quiz_variants(user, quiz: Quiz) -> int:
+    """Создаёт варианты работы: их столько, сколько студентов записано на курс.
+
+    Прежние варианты заменяются, но только пока работу никто не проходил:
+    иначе генерация запрещена, чтобы не потерять попытки студентов.
+    """
+    _ensure_can_manage_lectures(user, quiz.course)
+    if quiz.attempts.exists():
+        raise QuizGenerationError('Работу уже проходили: перегенерация запрещена.')
+    variants_count = quiz.course.students.count()
+    if not variants_count:
+        raise QuizGenerationError('На курс ещё не записан ни один студент.')
+    questions_by_variant = ai.generate_quiz_variants(
+        build_quiz_material(quiz),
+        quiz.question_count,
+        variants_count,
+    )
+    with transaction.atomic():
+        quiz.variants.all().delete()
+        for number, questions in enumerate(questions_by_variant, start=1):
+            QuizVariant.objects.create(
+                quiz=quiz,
+                number=number,
+                questions=questions,
+            )
+    return len(questions_by_variant)
+
+
+def take_quiz(user, quiz: Quiz, answers) -> QuizAttempt:
+    """Проходит работу от имени студента: попытка создаётся ровно одна.
+
+    Повторный вызов возвращает уже сохранённую попытку, не перезаписывая
+    ответы и баллы.
+    """
+    if not is_enrolled(user, quiz.course):
+        raise PermissionDenied('Пройти работу может только записанный студент.')
+    existing = QuizAttempt.objects.filter(quiz=quiz, student=user).first()
+    if existing is not None:
+        return existing
+    variant = pick_quiz_variant(quiz)
+    if variant is None:
+        raise QuizUnavailableError('Варианты работы ещё не сгенерированы.')
+    questions = variant.questions
+    option_indexes = _quiz_answers(answers, len(questions))
+    score = sum(
+        1
+        for question, answer in zip(questions, option_indexes)
+        if question['correct'] == answer
+    )
+    attempt, _ = QuizAttempt.objects.get_or_create(
+        quiz=quiz,
+        student=user,
+        defaults={
+            'variant': variant,
+            'answers': option_indexes,
+            'score': score,
+            'max_score': len(questions),
+        },
+    )
+    return attempt
+
+
+def _quiz_answers(answers, question_count: int) -> list[int]:
+    """Приводит ответы студента к списку индексов выбранных вариантов."""
+    if not isinstance(answers, (list, tuple)) or len(answers) != question_count:
+        raise ValidationError('Ответьте на все вопросы работы.')
+    indexes: list[int] = []
+    for answer in answers:
+        if isinstance(answer, bool) or not isinstance(answer, int):
+            raise ValidationError('Ответы должны быть номерами вариантов.')
+        if not 0 <= answer < QUIZ_OPTION_COUNT:
+            raise ValidationError('Выбран несуществующий вариант ответа.')
+        indexes.append(answer)
+    return indexes
+
+
+def pick_quiz_variant(quiz: Quiz) -> QuizVariant | None:
+    """Выбирает наименее использованный вариант, затем вариант с меньшим номером.
+
+    Выбор детерминированный, поэтому страница прохождения и проверка ответов
+    работают с одним и тем же вариантом.
+    """
+    return (
+        quiz.variants.annotate(attempts_count=Count('attempts'))
+        .order_by('attempts_count', 'number')
+        .first()
+    )
 
 
 def _delete_document_file(storage_name: str) -> None:

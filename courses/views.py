@@ -10,9 +10,9 @@ from pathlib import Path
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import Count, Exists, OuterRef
+from django.db.models import Count, Exists, OuterRef, Q
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.views import View
 from django.views.generic import (
@@ -24,22 +24,32 @@ from django.views.generic import (
 )
 
 from . import ai
-from .forms import CourseForm, LectureForm
+from .forms import CourseForm, LectureForm, QuizForm
 from .models import (
     Course,
     CourseEnrollment,
     Lecture,
+    Quiz,
+    QuizAttempt,
+    QuizVariant,
     validate_lecture_document,
 )
 from .services import (
+    QuizGenerationError,
+    QuizUnavailableError,
     can_enroll,
     can_manage_course,
     can_manage_lectures,
     can_view_course,
     create_lecture,
+    create_quiz,
     delete_lecture,
+    delete_quiz,
     enroll_student,
+    generate_quiz_variants,
     is_enrolled,
+    pick_quiz_variant,
+    take_quiz,
     unenroll_student,
     update_lecture,
 )
@@ -142,6 +152,21 @@ class CourseDetailView(LoginRequiredMixin, DetailView):
         context['students_count'] = self.object.students.count()
         context['is_enrolled'] = is_enrolled(self.request.user, self.object)
         context['can_enroll'] = can_enroll(self.request.user)
+        quizzes = self.object.quizzes.annotate(
+            variants_count=Count('variants', distinct=True),
+            attempts_count=Count('attempts', distinct=True),
+        )
+        attempts = {
+            attempt.quiz_id: attempt
+            for attempt in QuizAttempt.objects.filter(
+                student=self.request.user,
+                quiz__course=self.object,
+            )
+        }
+        context['quiz_rows'] = [
+            {'quiz': quiz, 'attempt': attempts.get(quiz.pk)}
+            for quiz in quizzes
+        ]
         return context
 
 
@@ -412,4 +437,288 @@ class LectureContentGenerateView(LoginRequiredMixin, View):
     def _error(message: str, status: int) -> JsonResponse:
         """Возвращает безопасное сообщение об ошибке в формате JSON."""
         return JsonResponse({'error': message}, status=status)
+
+
+class QuizManagementMixin(LoginRequiredMixin, UserPassesTestMixin):
+    """Допускает к управлению работами администратора и преподавателя курса.
+
+    `raise_exception` намеренно не включён: анонимный пользователь должен
+    получить перенаправление на вход (302), а вошедший без прав — 403.
+    """
+
+    def test_func(self) -> bool:
+        """Проверяет право пользователя вести работы курса."""
+        return can_manage_lectures(self.request.user, self._resolve_quiz_course())
+
+    def get_course(self) -> Course:
+        """Возвращает курс, к которому относится выполняемое действие."""
+        raise NotImplementedError
+
+    def get_success_url(self) -> str:
+        """Возвращает страницу курса после успешного действия."""
+        return reverse('courses:detail', args=[self._resolve_quiz_course().pk])
+
+    def _resolve_quiz_course(self) -> Course:
+        """Кэширует курс: он не теряется после удаления работы."""
+        if not hasattr(self, '_quiz_course'):
+            self._quiz_course = self.get_course()
+        return self._quiz_course
+
+
+class QuizCreateView(QuizManagementMixin, CreateView):
+    """Создание контрольной работы курса."""
+
+    model = Quiz
+    form_class = QuizForm
+    template_name = 'courses/quiz_form.html'
+
+    def get_course(self) -> Course:
+        return get_object_or_404(Course, pk=self.kwargs['course_pk'])
+
+    def get_form_kwargs(self) -> dict:
+        kwargs = super().get_form_kwargs()
+        kwargs['course'] = self._resolve_quiz_course()
+        return kwargs
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['course'] = self._resolve_quiz_course()
+        context['title'] = 'Новая контрольная работа'
+        context['cancel_url'] = self._resolve_quiz_course().get_absolute_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        create_quiz(
+            self.request.user,
+            self._resolve_quiz_course(),
+            title=form.cleaned_data['title'],
+            question_count=form.cleaned_data['question_count'],
+            lectures=form.cleaned_data['lectures'],
+        )
+        messages.success(self.request, 'Контрольная работа создана.')
+        return redirect(self.get_success_url())
+
+
+class QuizDetailView(LoginRequiredMixin, DetailView):
+    """Страница контрольной работы.
+
+    Преподавателю показываются варианты с правильными ответами, студенту —
+    только количество вопросов, состояние попытки и возможность её пройти.
+    """
+
+    model = Quiz
+    template_name = 'courses/quiz_detail.html'
+    context_object_name = 'quiz'
+
+    def get_queryset(self):
+        """Подгружает курс, лекции и варианты работы."""
+        return Quiz.objects.select_related('course').prefetch_related(
+            'lectures',
+            'variants',
+        )
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        quiz = self.object
+        can_manage = can_manage_lectures(self.request.user, quiz.course)
+        attempt = QuizAttempt.objects.filter(
+            quiz=quiz,
+            student=self.request.user,
+        ).first()
+        context['can_manage_lectures'] = can_manage
+        context['students_count'] = quiz.course.students.count()
+        context['variants_count'] = quiz.variants.count()
+        context['variants'] = list(quiz.variants.all()) if can_manage else []
+        context['attempt'] = attempt
+        context['can_take'] = (
+            is_enrolled(self.request.user, quiz.course) and attempt is None
+        )
+        if can_manage:
+            context['attempts'] = quiz.attempts.select_related('student')
+        return context
+
+
+class QuizGenerateView(LoginRequiredMixin, View):
+    """Генерирует варианты работы через live-модель."""
+
+    def post(self, request, *args, **kwargs) -> HttpResponse:
+        """Создаёт варианты и возвращает на страницу работы."""
+        quiz = get_object_or_404(
+            Quiz.objects.select_related('course'),
+            pk=kwargs['pk'],
+        )
+        if not can_manage_lectures(request.user, quiz.course):
+            raise PermissionDenied('Недостаточно прав для генерации работы.')
+        try:
+            count = generate_quiz_variants(request.user, quiz)
+        except (QuizGenerationError, ai.AiUnsupportedDocumentError) as error:
+            messages.error(request, str(error))
+        except ai.AiNotConfiguredError:
+            messages.error(request, ai.AI_NOT_CONFIGURED_ERROR)
+        except ai.AiGenerationError:
+            logger.exception('Модель не смогла сгенерировать работу.')
+            messages.error(request, ai.AI_UNAVAILABLE_ERROR)
+        else:
+            messages.success(request, f'Сгенерировано вариантов: {count}.')
+        return redirect(quiz.get_absolute_url())
+
+
+class QuizDeleteView(QuizManagementMixin, DeleteView):
+    """Удаление контрольной работы."""
+
+    model = Quiz
+    template_name = 'courses/confirm_delete.html'
+
+    def get_course(self) -> Course:
+        return self.get_object().course
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Удаление контрольной работы'
+        context['warning'] = (
+            f'Работа «{self.object.title}» вместе с вариантами и попытками '
+            'будет удалена безвозвратно.'
+        )
+        context['cancel_url'] = self.object.get_absolute_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        delete_quiz(self.request.user, self.object)
+        messages.success(self.request, 'Контрольная работа удалена.')
+        return redirect(self.get_success_url())
+
+
+class QuizTakeView(LoginRequiredMixin, View):
+    """Прохождение контрольной работы студентом.
+
+    Студенту отдаются только тексты вопросов и варианты ответов: правильные
+    ответы остаются на сервере до отправки формы.
+    """
+
+    template_name = 'courses/quiz_take.html'
+
+    def get(self, request, *args, **kwargs) -> HttpResponse:
+        """Показывает вопросы варианта без правильных ответов."""
+        quiz = self._resolve_quiz(request)
+        attempt = QuizAttempt.objects.filter(
+            quiz=quiz,
+            student=request.user,
+        ).first()
+        if attempt is not None:
+            return redirect(reverse('courses:quiz_result', args=[attempt.pk]))
+        variant = pick_quiz_variant(quiz)
+        if variant is None:
+            messages.error(request, 'Варианты работы ещё не сгенерированы.')
+            return redirect(quiz.get_absolute_url())
+        return self._render(request, quiz, variant)
+
+    def post(self, request, *args, **kwargs) -> HttpResponse:
+        """Проверяет ответы и сохраняет единственную попытку студента."""
+        quiz = self._resolve_quiz(request)
+        variant = pick_quiz_variant(quiz)
+        if variant is None:
+            messages.error(request, 'Варианты работы ещё не сгенерированы.')
+            return redirect(quiz.get_absolute_url())
+        answers = self._collect_answers(request, len(variant.questions))
+        if answers is None:
+            return self._render(
+                request,
+                quiz,
+                variant,
+                error='Ответьте на все вопросы работы.',
+            )
+        attempt = take_quiz(request.user, quiz, answers)
+        return redirect(reverse('courses:quiz_result', args=[attempt.pk]))
+
+    def _resolve_quiz(self, request) -> Quiz:
+        """Возвращает работу, доступную записанному студенту."""
+        quiz = get_object_or_404(
+            Quiz.objects.select_related('course'),
+            pk=self.kwargs['pk'],
+        )
+        if not is_enrolled(request.user, quiz.course):
+            raise PermissionDenied('Пройти работу может только записанный студент.')
+        return quiz
+
+    def _collect_answers(self, request, question_count: int) -> list[int] | None:
+        """Читает ответы формы; `None`, если отвечены не все вопросы."""
+        answers: list[int] = []
+        for index in range(question_count):
+            value = request.POST.get(f'question-{index}', '')
+            if not value.isdigit():
+                return None
+            answers.append(int(value))
+        return answers
+
+    def _render(
+        self,
+        request,
+        quiz: Quiz,
+        variant: QuizVariant,
+        error: str = '',
+    ) -> HttpResponse:
+        """Показывает вопросы варианта, не раскрывая правильные ответы."""
+        questions = [
+            {
+                'number': number,
+                'text': question['text'],
+                'options': question['options'],
+            }
+            for number, question in enumerate(variant.questions, start=1)
+        ]
+        return render(
+            request,
+            self.template_name,
+            {'quiz': quiz, 'questions': questions, 'error': error},
+        )
+
+
+class QuizResultView(LoginRequiredMixin, DetailView):
+    """Результат прохождения работы.
+
+    Студент видит только свою попытку, преподаватель — попытки своих курсов,
+    администратор — любую. Чужая попытка отдаёт 404, чтобы не раскрывать её
+    существование.
+    """
+
+    model = QuizAttempt
+    template_name = 'courses/quiz_result.html'
+    context_object_name = 'attempt'
+
+    def get_queryset(self):
+        """Ограничивает доступные попытки ролью пользователя."""
+        queryset = QuizAttempt.objects.select_related(
+            'quiz',
+            'quiz__course',
+            'student',
+            'variant',
+        )
+        user = self.request.user
+        if can_manage_course(user):
+            return queryset
+        return queryset.filter(Q(student=user) | Q(quiz__course__teacher=user))
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        attempt = self.object
+        answers = attempt.answers
+        rows = []
+        for number, question in enumerate(attempt.variant.questions, start=1):
+            chosen = answers[number - 1] if number - 1 < len(answers) else None
+            options = question['options']
+            rows.append(
+                {
+                    'number': number,
+                    'text': question['text'],
+                    'chosen_text': (
+                        options[chosen]
+                        if chosen is not None and chosen < len(options)
+                        else None
+                    ),
+                    'correct_text': options[question['correct']],
+                    'is_correct': chosen == question['correct'],
+                }
+            )
+        context['rows'] = rows
+        return context
 

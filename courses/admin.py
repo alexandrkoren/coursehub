@@ -2,7 +2,7 @@
 
 from django.contrib import admin
 
-from .models import Course, CourseEnrollment, Lecture
+from .models import Course, CourseEnrollment, Lecture, Quiz, QuizAttempt, QuizVariant
 
 
 class CourseEnrollmentInline(admin.TabularInline):
@@ -45,3 +45,37 @@ class LectureAdmin(admin.ModelAdmin):
     search_fields = ('title', 'content')
     autocomplete_fields = ('course',)
     readonly_fields = ('created_at', 'updated_at')
+
+
+@admin.register(Quiz)
+class QuizAdmin(admin.ModelAdmin):
+    """Админка контрольных работ."""
+
+    list_display = ('title', 'course', 'question_count', 'created_at')
+    list_filter = ('course',)
+    search_fields = ('title',)
+    autocomplete_fields = ('course',)
+    filter_horizontal = ('lectures',)
+    readonly_fields = ('created_at', 'updated_at')
+
+
+@admin.register(QuizVariant)
+class QuizVariantAdmin(admin.ModelAdmin):
+    """Админка вариантов контрольных работ."""
+
+    list_display = ('quiz', 'number', 'created_at')
+    list_filter = ('quiz',)
+    search_fields = ('quiz__title',)
+    autocomplete_fields = ('quiz',)
+    readonly_fields = ('questions', 'created_at')
+
+
+@admin.register(QuizAttempt)
+class QuizAttemptAdmin(admin.ModelAdmin):
+    """Админка попыток прохождения контрольных работ."""
+
+    list_display = ('quiz', 'student', 'score', 'max_score', 'created_at')
+    list_filter = ('quiz',)
+    search_fields = ('student__username', 'quiz__title')
+    autocomplete_fields = ('quiz', 'student')
+    readonly_fields = ('answers', 'score', 'max_score', 'created_at')

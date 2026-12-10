@@ -1,0 +1,106 @@
+{% extends 'base.html' %}
+
+{% block title %}CourseHub — {{ quiz.title }}{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'courses:index' %}">Курсы</a></li>
+    <li class="breadcrumb-item">
+      <a href="{{ quiz.course.get_absolute_url }}">{{ quiz.course.title }}</a>
+    </li>
+    <li class="breadcrumb-item active" aria-current="page">{{ quiz.title }}</li>
+  </ol>
+</nav>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start gap-3">
+      <div>
+        <h1 class="h3 mb-2">{{ quiz.title }}</h1>
+        <p class="text-muted mb-2">Вопросов: {{ quiz.question_count }}</p>
+        <p class="text-muted mb-2">Вариантов: {{ variants_count }}</p>
+        <p class="text-muted mb-2">Студентов на курсе: {{ students_count }}</p>
+        <p class="text-muted small mb-0">
+          Лекции:
+          {% for lecture in quiz.lectures.all %}
+            {{ lecture.title }}{% if not forloop.last %}, {% endif %}
+          {% endfor %}
+        </p>
+      </div>
+      {% if can_manage_lectures %}
+        <div class="d-flex gap-2">
+          <form method="post" action="{% url 'courses:quiz_generate' quiz.pk %}">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-primary btn-sm">Сгенерировать тест</button>
+          </form>
+          <a class="btn btn-outline-danger btn-sm"
+             href="{% url 'courses:quiz_delete' quiz.pk %}">Удалить</a>
+        </div>
+      {% endif %}
+    </div>
+
+    {% if can_manage_lectures and variants_count < students_count %}
+      <div class="alert alert-warning mt-3 mb-0">
+        Вариантов меньше, чем записано студентов: кто-то записался после генерации.
+        Перегенерируйте работу, пока её никто не проходил.
+      </div>
+    {% endif %}
+
+    {% if can_take %}
+      <a class="btn btn-success mt-3" href="{% url 'courses:quiz_take' quiz.pk %}">Пройти тест</a>
+    {% elif attempt %}
+      <a class="btn btn-outline-primary mt-3"
+         href="{% url 'courses:quiz_result' attempt.pk %}">
+        Ваш результат: {{ attempt.score }} из {{ attempt.max_score }}
+      </a>
+    {% elif not variants_count %}
+      <div class="alert alert-info mt-3 mb-0">Варианты работы ещё не сгенерированы.</div>
+    {% endif %}
+  </div>
+</div>
+
+{% if can_manage_lectures %}
+  <h2 class="h5 mb-3">Варианты</h2>
+  {% if variants %}
+    {% for variant in variants %}
+      <div class="card shadow-sm mb-3">
+        <div class="card-header">Вариант {{ variant.number }}</div>
+        <div class="card-body">
+          {% for question in variant.questions %}
+            <p class="fw-semibold mb-2">{{ forloop.counter }}. {{ question.text }}</p>
+            <ul class="list-group mb-3">
+              {% for option in question.options %}
+                <li class="list-group-item
+                           {% if forloop.counter0 == question.correct %}list-group-item-success{% endif %}">
+                  {{ option }}
+                  {% if forloop.counter0 == question.correct %}
+                    <span class="badge text-bg-success ms-2">Правильный ответ</span>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+  {% else %}
+    <div class="alert alert-info">Варианты ещё не сгенерированы.</div>
+  {% endif %}
+
+  <h2 class="h5 mb-3">Попытки</h2>
+  {% if attempts %}
+    <div class="list-group shadow-sm mb-4">
+      {% for item in attempts %}
+        <a class="list-group-item list-group-item-action d-flex justify-content-between"
+           href="{% url 'courses:quiz_result' item.pk %}">
+          <span>{{ item.student.username }}</span>
+          <span class="text-muted">{{ item.score }} из {{ item.max_score }} ({{ item.percent }}%)</span>
+        </a>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="alert alert-info mb-4">Работу ещё никто не проходил.</div>
+  {% endif %}
+{% endif %}
+{% endblock %}
