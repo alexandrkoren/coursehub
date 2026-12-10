@@ -8,6 +8,7 @@ from .views import (
     CourseDetailView,
     CourseIndexView,
     CourseUpdateView,
+    LectureContentGenerateView,
     LectureCreateView,
     LectureDeleteView,
     LectureDocumentDownloadView,
@@ -41,5 +42,10 @@ urlpatterns = [
         'lectures/<int:pk>/document/',
         LectureDocumentDownloadView.as_view(),
         name='lecture_document_download',
+    ),
+    path(
+        'lectures/generate-content/',
+        LectureContentGenerateView.as_view(),
+        name='lecture_generate_content',
     ),
 ]

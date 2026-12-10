@@ -22,6 +22,28 @@
               {% for error in field.errors %}
                 <div class="text-danger small">{{ error }}</div>
               {% endfor %}
+              {% if field.name == 'document' %}
+                {# Содержание формируется только из текстовых форматов (courses/ai.py). #}
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    id="id-generate-content"
+                    class="btn btn-outline-secondary btn-sm"
+                    disabled
+                    data-url="{% url 'courses:lecture_generate_content' %}"
+                    data-course-pk="{{ course.pk }}"
+                    data-supported-extensions=".md,.markdown,.txt,.rst"
+                    data-max-size="5242880"
+                    {% if object %}data-lecture-pk="{{ object.pk }}"{% endif %}
+                    {% if object and object.document %}data-document-name="{{ object.document.name }}"{% endif %}>
+                    Сгенерировать
+                  </button>
+                  <span id="id-generate-hint" class="form-text text-danger d-none">
+                    Генерация из PDF недоступна — загрузите .md, .txt или .rst
+                  </span>
+                </div>
+                <div id="id-generate-error" class="text-danger small mt-1 d-none"></div>
+              {% endif %}
             </div>
           {% endfor %}
           <div class="d-flex gap-2">
@@ -33,4 +55,113 @@
     </div>
   </div>
 </div>
+
+<script>
+  // Кнопка генерации активна только для текстовых документов из белого списка
+  // (см. courses/ai.py). Ключ модели здесь не используется: запрос идёт на сервер.
+  (function () {
+    const button = document.getElementById('id-generate-content');
+    if (!button) {
+      return;
+    }
+    const input = document.getElementById('id_document');
+    const contentField = document.getElementById('id_content');
+    const hint = document.getElementById('id-generate-hint');
+    const errorBox = document.getElementById('id-generate-error');
+    const clearCheckbox = document.getElementById('id_document-clear');
+    const extensions = (button.dataset.supportedExtensions || '')
+      .split(',')
+      .filter(Boolean);
+    const maxSize = Number(button.dataset.maxSize || 0);
+    const storedDocument = button.dataset.documentName || '';
+    const buttonText = button.textContent.trim();
+
+    function isSupported(name) {
+      const lower = (name || '').toLowerCase();
+      return extensions.some(function (extension) {
+        return lower.endsWith(extension);
+      });
+    }
+
+    function selectedFile() {
+      return input && input.files && input.files.length ? input.files[0] : null;
+    }
+
+    function keepsStoredDocument() {
+      return Boolean(storedDocument) && !(clearCheckbox && clearCheckbox.checked);
+    }
+
+    function isUsable(file) {
+      return Boolean(file) && isSupported(file.name) && (maxSize === 0 || file.size <= maxSize);
+    }
+
+    function showError(message) {
+      if (!errorBox) {
+        return;
+      }
+      errorBox.textContent = message;
+      errorBox.classList.toggle('d-none', !message);
+    }
+
+    function refresh() {
+      const file = selectedFile();
+      const unsupported = file
+        ? !isUsable(file)
+        : keepsStoredDocument() && !isSupported(storedDocument);
+      if (hint) {
+        hint.classList.toggle('d-none', !unsupported);
+      }
+      button.disabled = file ? !isUsable(file) : !(keepsStoredDocument() && isSupported(storedDocument));
+    }
+
+    async function generate() {
+      const form = button.closest('form');
+      const data = new FormData();
+      const token = form && form.querySelector('input[name="csrfmiddlewaretoken"]');
+      if (token) {
+        data.append('csrfmiddlewaretoken', token.value);
+      }
+      data.append('course_pk', button.dataset.coursePk || '');
+      if (button.dataset.lecturePk) {
+        data.append('lecture_pk', button.dataset.lecturePk);
+      }
+      const file = selectedFile();
+      if (file) {
+        data.append('document', file);
+      }
+      showError('');
+      button.disabled = true;
+      button.textContent = 'Генерирую…';
+      try {
+        const response = await fetch(button.dataset.url, { method: 'POST', body: data });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.content) {
+          showError(payload.error || 'Не удалось сформировать содержание.');
+          return;
+        }
+        if (contentField && contentField.value.trim()
+            && !window.confirm('Заменить текущее содержание сгенерированным текстом?')) {
+          return;
+        }
+        if (contentField) {
+          contentField.value = payload.content;
+        }
+      } catch (error) {
+        showError('Не удалось связаться с сервером. Попробуйте позже.');
+      } finally {
+        button.textContent = buttonText;
+        refresh();
+      }
+    }
+
+    button.addEventListener('click', generate);
+    if (input) {
+      input.addEventListener('change', refresh);
+    }
+    if (clearCheckbox) {
+      clearCheckbox.addEventListener('change', refresh);
+    }
+    refresh();
+  })();
+</script>
 {% endblock %}

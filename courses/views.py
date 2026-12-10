@@ -4,13 +4,14 @@
 вызывают сервис и рендерят шаблон.
 """
 
+import logging
 from pathlib import Path
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count
-from django.http import FileResponse, Http404, HttpResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse, reverse_lazy
 from django.views import View
@@ -22,8 +23,9 @@ from django.views.generic import (
     UpdateView,
 )
 
+from . import ai
 from .forms import CourseForm, LectureForm
-from .models import Course, Lecture
+from .models import Course, Lecture, validate_lecture_document
 from .services import (
     can_manage_course,
     can_manage_lectures,
@@ -32,6 +34,8 @@ from .services import (
     delete_lecture,
     update_lecture,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class CourseAdminRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
@@ -288,4 +292,67 @@ class LectureDocumentDownloadView(LoginRequiredMixin, View):
             as_attachment=True,
             filename=Path(lecture.document.name).name,
         )
+
+
+class LectureContentGenerateView(LoginRequiredMixin, View):
+    """Формирует содержание лекции по документу через live-модель.
+
+    Отвечает JSON: текст конспекта при успехе или безопасное сообщение об
+    ошибке. Документ только читается — генерация не создаёт и не изменяет
+    лекцию, а ключ модели остаётся на сервере и в ответы не попадает.
+    """
+
+    def post(self, request, *args, **kwargs) -> JsonResponse:
+        """Возвращает сгенерированное содержание лекции."""
+        course_pk = request.POST.get('course_pk', '')
+        if not course_pk.isdigit():
+            return self._error('Не указан курс.', 400)
+        course = get_object_or_404(Course, pk=int(course_pk))
+        if not can_manage_lectures(request.user, course):
+            raise PermissionDenied('Недостаточно прав для генерации содержания.')
+        lecture = self._resolve_lecture(request, course)
+        try:
+            content = self._generate(request, lecture)
+        except ValidationError as error:
+            return self._error(' '.join(error.messages), 400)
+        except ai.AiUnsupportedDocumentError as error:
+            return self._error(str(error), 400)
+        except ai.AiNotConfiguredError:
+            logger.warning('Генерация запрошена без настроек подключения к модели.')
+            return self._error(ai.AI_NOT_CONFIGURED_ERROR, 503)
+        except ai.AiGenerationError:
+            logger.exception('Модель не смогла сформировать содержание лекции.')
+            return self._error(ai.AI_UNAVAILABLE_ERROR, 502)
+        return JsonResponse({'content': content})
+
+    def _resolve_lecture(self, request, course: Course) -> Lecture | None:
+        """Находит лекцию формы, если она передана, и проверяет её курс."""
+        lecture_pk = request.POST.get('lecture_pk', '')
+        if not lecture_pk:
+            return None
+        if not lecture_pk.isdigit():
+            raise Http404('Лекция не найдена.')
+        return get_object_or_404(Lecture, pk=int(lecture_pk), course=course)
+
+    def _generate(self, request, lecture: Lecture | None) -> str:
+        """Берёт документ из запроса или у лекции и запрашивает текст у модели."""
+        document = request.FILES.get('document')
+        if document is not None:
+            validate_lecture_document(document)
+            return ai.generate_lecture_content(document, document.name)
+        if lecture is not None and lecture.document:
+            stored_document = lecture.document.open('rb')
+            try:
+                return ai.generate_lecture_content(
+                    stored_document,
+                    lecture.document.name,
+                )
+            finally:
+                stored_document.close()
+        raise ValidationError('Сначала загрузите документ лекции.')
+
+    @staticmethod
+    def _error(message: str, status: int) -> JsonResponse:
+        """Возвращает безопасное сообщение об ошибке в формате JSON."""
+        return JsonResponse({'error': message}, status=status)
 
