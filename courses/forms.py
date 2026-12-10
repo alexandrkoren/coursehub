@@ -69,7 +69,7 @@ class LectureForm(forms.ModelForm):
 
     class Meta:
         model = Lecture
-        fields = ('title', 'content', 'order', 'document')
+        fields = ('title', 'document', 'content', 'order')
         labels = {
             'title': 'Тема',
             'content': 'Содержание',

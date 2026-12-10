@@ -68,6 +68,16 @@ def lecture_form_data(**overrides) -> dict:
     return data
 
 
+def assert_document_field_follows_title(content: str) -> None:
+    """Проверяет, что в HTML формы лекции документ идёт после темы."""
+    title_position = content.index('for="id_title"')
+    document_position = content.index('for="id_document"')
+    content_position = content.index('for="id_content"')
+    order_position = content.index('for="id_order"')
+
+    assert title_position < document_position < content_position < order_position
+
+
 class TestLectureDocumentModel:
     """Поле документа лекции и безопасность пути загрузки."""
 
@@ -159,6 +169,15 @@ class TestLectureDocumentForm:
         assert field.widget.attrs['accept'] == ', '.join(
             LECTURE_DOCUMENT_EXTENSIONS
         )
+
+    def test_document_field_follows_title(self):
+        """Документ запрашивается сразу после темы и до содержания."""
+        assert list(LectureForm().fields) == [
+            'title',
+            'document',
+            'content',
+            'order',
+        ]
 
 
 class TestLectureDocumentUpload:
@@ -636,3 +655,33 @@ class TestLectureDocumentPages:
         assert 'Текущий документ:' in content
         assert 'Заменить документ:' in content
         assert 'Удалить документ' in content
+
+    def test_create_form_shows_document_right_after_title(
+        self,
+        client,
+        teacher_user,
+        course,
+    ):
+        """На странице создания лекции документ идёт сразу после темы."""
+        client.force_login(teacher_user)
+
+        content = client.get(
+            reverse('courses:lecture_create', args=[course.pk])
+        ).content.decode()
+
+        assert_document_field_follows_title(content)
+
+    def test_update_form_shows_document_right_after_title(
+        self,
+        client,
+        teacher_user,
+        lecture_with_document,
+    ):
+        """На странице редактирования лекции порядок полей сохраняется."""
+        client.force_login(teacher_user)
+
+        content = client.get(
+            reverse('courses:lecture_update', args=[lecture_with_document.pk])
+        ).content.decode()
+
+        assert_document_field_follows_title(content)
