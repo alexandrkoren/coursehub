@@ -153,23 +153,24 @@ def _ensure_user(
 ) -> tuple[User, bool]:
     """Возвращает пользователя и признак того, что он создан сейчас.
 
-    Вместо `get_or_create` используем явное создание: пароль должен проходить
-    через `create_user` (хеширование), а `is_staff` вычисляется в `User.save()`
-    и никогда не передаётся руками.
+    Пароль не передаётся в `defaults`: `get_or_create` создаёт объект через
+    `QuerySet.create`, минуя хеширование, поэтому пароль выставляется отдельно
+    через `set_password`. Флаг `is_staff` не передаётся никогда — он
+    вычисляется в `User.save()` из роли.
     """
-    user = User.objects.filter(username=username).first()
-    if user is not None:
-        return user, False
-
-    user = User.objects.create_user(
+    user, created = User.objects.get_or_create(
         username=username,
-        password=password,
-        role=role,
-        first_name=first_name,
-        last_name=last_name,
-        email=f'{username}@example.com',
+        defaults={
+            'role': role,
+            'first_name': first_name,
+            'last_name': last_name,
+            'email': f'{username}@example.com',
+        },
     )
-    return user, True
+    if created:
+        user.set_password(password)
+        user.save(update_fields=['password'])
+    return user, created
 
 
 def _ensure_course(
@@ -180,17 +181,15 @@ def _ensure_course(
 ) -> tuple[Course, bool]:
     """Возвращает курс и признак того, что он создан сейчас.
 
-    Курс ищется по названию: `Course.title` не уникален, поэтому используем
-    `filter(...).first()`, чтобы не падать на дубликатах, созданных вручную.
-    Существующий курс не перезаписывается.
+    Курс ищется по названию, и существующий курс не перезаписывается.
+    `Course.title` не уникален: если в базе окажутся два курса с одинаковым
+    названием, `get_or_create` поднимет `MultipleObjectsReturned` — это
+    осознанно, неоднозначность лучше показать, чем молча выбрать один курс.
     """
-    course = Course.objects.filter(title=title).first()
-    if course is not None:
-        return course, False
-
-    course = Course.objects.create(
+    return Course.objects.get_or_create(
         title=title,
-        description=description,
-        teacher=teacher,
+        defaults={
+            'description': description,
+            'teacher': teacher,
+        },
     )
-    return course, True
