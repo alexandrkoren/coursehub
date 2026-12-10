@@ -1,0 +1,39 @@
+"""Маршруты приложения courses."""
+
+from django.urls import path
+
+from .views import (
+    CourseCreateView,
+    CourseDeleteView,
+    CourseDetailView,
+    CourseIndexView,
+    CourseUpdateView,
+    LectureCreateView,
+    LectureDeleteView,
+    LectureUpdateView,
+)
+
+app_name = 'courses'
+
+urlpatterns = [
+    path('', CourseIndexView.as_view(), name='index'),
+    path('create/', CourseCreateView.as_view(), name='create'),
+    path('<int:pk>/', CourseDetailView.as_view(), name='detail'),
+    path('<int:pk>/update/', CourseUpdateView.as_view(), name='update'),
+    path('<int:pk>/delete/', CourseDeleteView.as_view(), name='delete'),
+    path(
+        '<int:course_pk>/lectures/create/',
+        LectureCreateView.as_view(),
+        name='lecture_create',
+    ),
+    path(
+        'lectures/<int:pk>/update/',
+        LectureUpdateView.as_view(),
+        name='lecture_update',
+    ),
+    path(
+        'lectures/<int:pk>/delete/',
+        LectureDeleteView.as_view(),
+        name='lecture_delete',
+    ),
+]

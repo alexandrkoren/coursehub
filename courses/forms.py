@@ -1,0 +1,67 @@
+"""Формы приложения courses: курсы и лекции."""
+
+from django import forms
+
+from accounts.models import User
+
+from .models import Course, Lecture
+
+_FORM_CONTROL_CLASS = 'form-control'
+_FORM_SELECT_CLASS = 'form-select'
+_TEACHER_ROLE_ERROR = (
+    'Преподавателем курса может быть только пользователь '
+    'с ролью «Преподаватель».'
+)
+
+
+class CourseForm(forms.ModelForm):
+    """Форма создания и редактирования курса."""
+
+    class Meta:
+        model = Course
+        fields = ('title', 'description', 'teacher')
+        labels = {
+            'title': 'Название',
+            'description': 'Описание',
+            'teacher': 'Преподаватель',
+        }
+        widgets = {'description': forms.Textarea(attrs={'rows': 5})}
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.fields['teacher'].queryset = User.objects.filter(
+            role=User.Role.TEACHER,
+            is_active=True,
+        ).order_by('username')
+        self.fields['teacher'].empty_label = 'Не назначен'
+        for name, field in self.fields.items():
+            widget_class = (
+                _FORM_SELECT_CLASS if name == 'teacher' else _FORM_CONTROL_CLASS
+            )
+            field.widget.attrs['class'] = widget_class
+
+    def clean_teacher(self):
+        """Разрешает закреплять за курсом только преподавателей."""
+        teacher = self.cleaned_data.get('teacher')
+        if teacher is not None and teacher.role != User.Role.TEACHER:
+            raise forms.ValidationError(_TEACHER_ROLE_ERROR)
+        return teacher
+
+
+class LectureForm(forms.ModelForm):
+    """Форма создания и редактирования лекции."""
+
+    class Meta:
+        model = Lecture
+        fields = ('title', 'content', 'order')
+        labels = {
+            'title': 'Тема',
+            'content': 'Содержание',
+            'order': 'Порядок',
+        }
+        widgets = {'content': forms.Textarea(attrs={'rows': 8})}
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs['class'] = _FORM_CONTROL_CLASS

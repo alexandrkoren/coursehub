@@ -47,6 +47,29 @@ Relationships:
 - Courses have enrolled students.
 - Courses contain assignments.
 
+Implementation notes (`courses` app):
+- `Course.teacher` — один преподаватель на курс: nullable ForeignKey на пользователя
+  с ролью `teacher`, `on_delete=SET_NULL`.
+- При удалении преподавателя курс сохраняется с пустым `teacher`.
+- Лекции курса удаляются вместе с курсом (`on_delete=CASCADE`).
+
+### Lecture
+
+Represents a lecture of a course.
+
+Conceptual attributes:
+- id
+- course
+- title
+- content
+- order
+- created_at
+- updated_at
+
+Implementation notes (`courses` app):
+- `Lecture.course` — ForeignKey на курс, `on_delete=CASCADE`.
+- Лекции упорядочены по `order`, затем по времени создания.
+
 ### CourseEnrollment
 
 Represents a student's enrollment in a course.
@@ -130,7 +153,9 @@ Automated test results and manual grades must remain separate.
 
 ## 3. Relationship Overview
 
-- User (teacher) <-> Course: many-to-many.
+- User (teacher) -> Course: в текущей реализации один преподаватель на курс
+  (`Course.teacher`, nullable ForeignKey, `on_delete=SET_NULL`); many-to-many
+  остаётся возможным расширением.
 - User (student) <-> Course: many-to-many through CourseEnrollment.
 - Course -> AssignmentTopic: one-to-many.
 - Course -> Assignment: one-to-many.

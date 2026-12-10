@@ -1,0 +1,78 @@
+{% extends 'base.html' %}
+
+{% block title %}CourseHub — {{ course.title }}{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'courses:index' %}">Курсы</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ course.title }}</li>
+  </ol>
+</nav>
+
+<div class="card shadow-sm mb-4">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start gap-3">
+      <div>
+        <h1 class="h3 mb-2">{{ course.title }}</h1>
+        <p class="text-muted mb-2">
+          {% if course.teacher %}
+            Преподаватель: {{ course.teacher.username }}
+          {% else %}
+            Преподаватель не назначен
+          {% endif %}
+        </p>
+      </div>
+      {% if can_manage_course %}
+        <div class="d-flex gap-2">
+          <a class="btn btn-outline-secondary btn-sm"
+             href="{% url 'courses:update' course.pk %}">Редактировать</a>
+          <a class="btn btn-outline-danger btn-sm"
+             href="{% url 'courses:delete' course.pk %}">Удалить</a>
+        </div>
+      {% endif %}
+    </div>
+    {% if course.description %}
+      <p class="mb-0">{{ course.description|linebreaksbr }}</p>
+    {% else %}
+      <p class="text-muted mb-0">Описание не заполнено.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h2 class="h5 mb-0">Лекции</h2>
+  {% if can_manage_lectures %}
+    <a class="btn btn-primary btn-sm"
+       href="{% url 'courses:lecture_create' course.pk %}">Добавить лекцию</a>
+  {% endif %}
+</div>
+
+{% if course.lectures.all %}
+  <div class="list-group shadow-sm">
+    {% for lecture in course.lectures.all %}
+      <div class="list-group-item">
+        <div class="d-flex justify-content-between align-items-start gap-3">
+          <div>
+            <h3 class="h6 mb-1">{{ lecture.order }}. {{ lecture.title }}</h3>
+            <p class="text-muted small mb-2">
+              {{ lecture.created_at|date:'d.m.Y H:i' }}
+            </p>
+            <p class="mb-0">{{ lecture.content|linebreaksbr }}</p>
+          </div>
+          {% if can_manage_lectures %}
+            <div class="d-flex gap-2">
+              <a class="btn btn-outline-secondary btn-sm"
+                 href="{% url 'courses:lecture_update' lecture.pk %}">Изменить</a>
+              <a class="btn btn-outline-danger btn-sm"
+                 href="{% url 'courses:lecture_delete' lecture.pk %}">Удалить</a>
+            </div>
+          {% endif %}
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="alert alert-info mb-0">Лекций пока нет.</div>
+{% endif %}
+{% endblock %}

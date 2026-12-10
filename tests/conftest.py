@@ -2,6 +2,8 @@
 
 import pytest
 
+from courses.models import Course, Lecture
+
 PASSWORD = 'TestPass123!'
 
 
@@ -47,3 +49,44 @@ def teacher_user(make_user, django_user_model):
 def admin_user(make_user, django_user_model):
     """Тестовый администратор."""
     return make_user(username='admin', role=django_user_model.Role.ADMIN)
+
+
+@pytest.fixture
+def course_factory(db):
+    """Фабрика курсов с необязательным преподавателем."""
+
+    def _make_course(
+        title: str = 'Курс',
+        teacher=None,
+        description: str = '',
+    ) -> Course:
+        return Course.objects.create(
+            title=title,
+            teacher=teacher,
+            description=description,
+        )
+
+    return _make_course
+
+
+@pytest.fixture
+def course(course_factory, teacher_user):
+    """Курс, закреплённый за тестовым преподавателем."""
+    return course_factory(title='Основы Python', teacher=teacher_user)
+
+
+@pytest.fixture
+def course_without_teacher(course_factory):
+    """Курс, у которого преподаватель не назначен."""
+    return course_factory(title='Курс без преподавателя')
+
+
+@pytest.fixture
+def lecture(course):
+    """Лекция тестового курса."""
+    return Lecture.objects.create(
+        course=course,
+        title='Введение',
+        content='Содержание лекции',
+        order=1,
+    )

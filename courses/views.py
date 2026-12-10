@@ -1,0 +1,251 @@
+"""Представления приложения courses: курсы и лекции.
+
+Проверка прав выполняется на сервере через сервисы приложения, а вьюхи лишь
+вызывают сервис и рендерят шаблон.
+"""
+
+from django.contrib import messages
+from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
+from django.db.models import Count
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse, reverse_lazy
+from django.views.generic import (
+    CreateView,
+    DeleteView,
+    DetailView,
+    ListView,
+    UpdateView,
+)
+
+from .forms import CourseForm, LectureForm
+from .models import Course, Lecture
+from .services import (
+    can_manage_course,
+    can_manage_lectures,
+    create_lecture,
+    delete_lecture,
+    update_lecture,
+)
+
+
+class CourseAdminRequiredMixin(LoginRequiredMixin, UserPassesTestMixin):
+    """Допускает к управлению курсами только администратора.
+
+    Анонимный пользователь перенаправляется на страницу входа, а вошедший
+    пользователь без прав получает 403.
+    """
+
+    raise_exception = True
+
+    def test_func(self) -> bool:
+        """Проверяет право пользователя управлять курсами."""
+        return can_manage_course(self.request.user)
+
+
+class LectureManagementMixin(LoginRequiredMixin, UserPassesTestMixin):
+    """Допускает к управлению лекциями администратора и преподавателя курса."""
+
+    raise_exception = True
+
+    def test_func(self) -> bool:
+        """Проверяет право пользователя вести лекции курса."""
+        return can_manage_lectures(self.request.user, self._resolve_course())
+
+    def get_course(self) -> Course:
+        """Возвращает курс, к которому относится выполняемое действие."""
+        raise NotImplementedError
+
+    def get_success_url(self) -> str:
+        """Возвращает страницу курса после успешного действия."""
+        return reverse('courses:detail', args=[self._resolve_course().pk])
+
+    def _resolve_course(self) -> Course:
+        """Кэширует курс: он не запрашивается повторно и не теряется после удаления."""
+        if not hasattr(self, '_course'):
+            self._course = self.get_course()
+        return self._course
+
+
+class CourseIndexView(LoginRequiredMixin, ListView):
+    """Список всех курсов с краткой информацией."""
+
+    model = Course
+    template_name = 'courses/index.html'
+    context_object_name = 'courses'
+
+    def get_queryset(self):
+        """Возвращает курсы с преподавателями и числом лекций."""
+        return Course.objects.select_related('teacher').annotate(
+            lectures_count=Count('lectures')
+        )
+
+
+class CourseDetailView(LoginRequiredMixin, DetailView):
+    """Страница курса с его лекциями."""
+
+    model = Course
+    template_name = 'courses/course_detail.html'
+    context_object_name = 'course'
+
+    def get_queryset(self):
+        """Подгружает преподавателя и лекции курса одним набором запросов."""
+        return Course.objects.select_related('teacher').prefetch_related('lectures')
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['can_manage_course'] = can_manage_course(
+            self.request.user,
+            self.object,
+        )
+        context['can_manage_lectures'] = can_manage_lectures(
+            self.request.user,
+            self.object,
+        )
+        return context
+
+
+class CourseCreateView(CourseAdminRequiredMixin, CreateView):
+    """Создание курса, доступное только администратору."""
+
+    model = Course
+    form_class = CourseForm
+    template_name = 'courses/course_form.html'
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Новый курс'
+        context['cancel_url'] = reverse('courses:index')
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        response = super().form_valid(form)
+        messages.success(self.request, 'Курс создан.')
+        return response
+
+    def get_success_url(self) -> str:
+        return reverse('courses:detail', args=[self.object.pk])
+
+
+class CourseUpdateView(CourseAdminRequiredMixin, UpdateView):
+    """Редактирование курса, доступное только администратору."""
+
+    model = Course
+    form_class = CourseForm
+    template_name = 'courses/course_form.html'
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Редактирование курса'
+        context['cancel_url'] = self.object.get_absolute_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        response = super().form_valid(form)
+        messages.success(self.request, 'Курс обновлён.')
+        return response
+
+    def get_success_url(self) -> str:
+        return reverse('courses:detail', args=[self.object.pk])
+
+
+class CourseDeleteView(CourseAdminRequiredMixin, DeleteView):
+    """Удаление курса, доступное только администратору."""
+
+    model = Course
+    template_name = 'courses/confirm_delete.html'
+    success_url = reverse_lazy('courses:index')
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Удаление курса'
+        context['warning'] = (
+            f'Курс «{self.object}» и все его лекции будут удалены безвозвратно.'
+        )
+        context['cancel_url'] = reverse('courses:detail', args=[self.object.pk])
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        messages.success(self.request, 'Курс удалён.')
+        return super().form_valid(form)
+
+
+class LectureCreateView(LectureManagementMixin, CreateView):
+    """Добавление лекции к курсу."""
+
+    model = Lecture
+    form_class = LectureForm
+    template_name = 'courses/lecture_form.html'
+
+    def get_course(self) -> Course:
+        return get_object_or_404(Course, pk=self.kwargs['course_pk'])
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['course'] = self._resolve_course()
+        context['title'] = 'Новая лекция'
+        context['cancel_url'] = self._resolve_course().get_absolute_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        create_lecture(
+            self.request.user,
+            self._resolve_course(),
+            title=form.cleaned_data['title'],
+            content=form.cleaned_data['content'],
+            order=form.cleaned_data['order'],
+        )
+        messages.success(self.request, 'Лекция добавлена.')
+        return redirect(self.get_success_url())
+
+
+class LectureUpdateView(LectureManagementMixin, UpdateView):
+    """Редактирование лекции."""
+
+    model = Lecture
+    form_class = LectureForm
+    template_name = 'courses/lecture_form.html'
+
+    def get_course(self) -> Course:
+        return self.get_object().course
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['course'] = self._resolve_course()
+        context['title'] = 'Редактирование лекции'
+        context['cancel_url'] = self._resolve_course().get_absolute_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        update_lecture(
+            self.request.user,
+            self.object,
+            title=form.cleaned_data['title'],
+            content=form.cleaned_data['content'],
+            order=form.cleaned_data['order'],
+        )
+        messages.success(self.request, 'Лекция обновлена.')
+        return redirect(self.get_success_url())
+
+
+class LectureDeleteView(LectureManagementMixin, DeleteView):
+    """Удаление лекции."""
+
+    model = Lecture
+    template_name = 'courses/confirm_delete.html'
+
+    def get_course(self) -> Course:
+        return self.get_object().course
+
+    def get_context_data(self, **kwargs) -> dict:
+        context = super().get_context_data(**kwargs)
+        context['title'] = 'Удаление лекции'
+        context['warning'] = f'Лекция «{self.object.title}» будет удалена безвозвратно.'
+        context['cancel_url'] = self.get_success_url()
+        return context
+
+    def form_valid(self, form) -> HttpResponse:
+        delete_lecture(self.request.user, self.object)
+        messages.success(self.request, 'Лекция удалена.')
+        return redirect(self.get_success_url())
+
