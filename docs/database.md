@@ -87,6 +87,90 @@ Conceptual relationships:
 - student -> User
 - course -> Course
 
+Implementation notes (`courses` app):
+- `CourseEnrollment.course` — ForeignKey на `Course`, `on_delete=CASCADE`,
+  `related_name='enrollments'`.
+- `CourseEnrollment.student` — ForeignKey на пользователя с ролью `student`
+  (`limit_choices_to`), `on_delete=CASCADE`, `related_name='enrollments'`.
+- `Course.students` — `ManyToManyField` на пользователя через `CourseEnrollment`,
+  `related_name='enrolled_courses'`.
+- Дубли записей запрещены ограничением `unique_course_enrollment`
+  (`UniqueConstraint(fields=('course', 'student'))`).
+- Запись на курс не влияет на права чтения: курс и лекции по-прежнему доступны
+  любому аутентифицированному пользователю.
+- Изменение схемы внесено миграцией `courses/0003_courseenrollment_course_students_and_more.py`.
+
+### Quiz
+
+Represents a test (контрольная работа) of a course.
+
+Conceptual attributes:
+- id
+- course
+- title
+- question_count
+- lectures
+- created_at
+- updated_at
+
+Implementation notes (`courses` app):
+- `Quiz.course` — ForeignKey на `Course`, `on_delete=CASCADE`, `related_name='quizzes'`.
+- `Quiz.lectures` — `ManyToManyField` на `Lecture` (`related_name='quizzes'`): работа
+  опирается на выбранные лекции курса.
+- `Quiz.question_count` — число вопросов в каждом варианте, проверяется валидаторами
+  `1…QUIZ_MAX_QUESTION_COUNT` (`QUIZ_MAX_QUESTION_COUNT = 20`).
+- Варианты работы генерируются моделью; их количество равно числу записанных на курс
+  студентов на момент генерации.
+
+### QuizVariant
+
+Represents one variant of a quiz.
+
+Conceptual attributes:
+- id
+- quiz
+- number
+- questions
+- created_at
+
+Implementation notes (`courses` app):
+- `QuizVariant.quiz` — ForeignKey на `Quiz`, `on_delete=CASCADE`,
+  `related_name='variants'`.
+- `questions` — `JSONField` со списком вопросов
+  `{'text': str, 'options': [str, ...], 'correct': int}`; структуру проверяет
+  `courses.ai._parse_quiz_payload`, а не база данных: вопросы приходят от модели одним
+  JSON-документом и всегда читаются вместе с вариантом, поэтому нормализация в отдельные
+  таблицы здесь не нужна.
+- Номера вариантов уникальны внутри работы: ограничение `unique_quiz_variant`
+  (`UniqueConstraint(fields=('quiz', 'number'))`), нумерация с 1.
+
+### QuizAttempt
+
+Represents one student attempt to pass a quiz.
+
+Conceptual attributes:
+- id
+- quiz
+- variant
+- student
+- answers
+- score
+- max_score
+- created_at
+
+Implementation notes (`courses` app):
+- `QuizAttempt.quiz` / `QuizAttempt.variant` — ForeignKey с `on_delete=CASCADE`,
+  `related_name='attempts'`.
+- `QuizAttempt.student` — ForeignKey на пользователя с ролью `student`,
+  `related_name='quiz_attempts'`.
+- `answers` — `JSONField` со списком индексов выбранных вариантов ответа.
+- Одна попытка на студента: ограничение `unique_quiz_attempt`
+  (`UniqueConstraint(fields=('quiz', 'student'))`).
+- Оценка хранится как `score` (число верных ответов) и `max_score` (число вопросов).
+- Правильные ответы не отдаются студенту до отправки формы: страница прохождения
+  сериализует только тексты вопросов и варианты ответов.
+- Изменение схемы внесено миграцией `courses/0004_quiz_quizvariant_quizattempt_and_more.py`.
+
 ### AssignmentTopic
 
 Represents a topic or category within a course.
@@ -166,6 +250,10 @@ Automated test results and manual grades must remain separate.
   (`Course.teacher`, nullable ForeignKey, `on_delete=SET_NULL`); many-to-many
   остаётся возможным расширением.
 - User (student) <-> Course: many-to-many through CourseEnrollment.
+- Course -> Quiz: one-to-many (контрольная работа принадлежит курсу).
+- Quiz -> QuizVariant: one-to-many (варианты работы; уникальны по номеру внутри работы).
+- Quiz + User (student) -> QuizAttempt: one-to-many со стороны работы, но не более одной
+  попытки на студента (ограничение `unique_quiz_attempt`).
 - Course -> AssignmentTopic: one-to-many.
 - Course -> Assignment: one-to-many.
 - AssignmentTopic -> Assignment: one-to-many.
